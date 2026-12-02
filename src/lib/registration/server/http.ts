@@ -124,22 +124,30 @@ export async function readMultipart(req: NextRequest, maxBytes: number): Promise
 
 /**
  * The rate-limit bucket of the caller: IPv4 as is, IPv6 cut to its /64 (one home or phone network), else `unknown`.
- * On Vercel the platform sets these headers; elsewhere the client controls them.
+ * On Vercel the platform sets these headers; elsewhere the client controls them. An empty x-real-ip counts as absent.
  */
 export function clientIpBucket(req: NextRequest): string {
-  const raw = (req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0] ?? '').trim();
+  const raw = (req.headers.get('x-real-ip') || req.headers.get('x-forwarded-for')?.split(',')[0] || '').trim();
   const kind = isIP(raw);
   if (kind === 4) return raw;
-  if (kind === 6) {
-    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(raw);
-    if (mapped) return mapped[1];
-    const [head, tail = ''] = raw.toLowerCase().split('::');
-    const h = head ? head.split(':') : [];
-    const t = tail ? tail.split(':') : [];
-    const groups = raw.includes('::') ? [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
-    return `${groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':')}::/64`;
+  if (kind !== 6) return 'unknown';
+  // The URL parser writes every form of one address the same way (embedded IPv4, zero runs, letter case); a zone is dropped.
+  let host: string;
+  try {
+    host = new URL(`http://[${raw.replace(/%.*$/, '')}]`).hostname.slice(1, -1);
+  } catch {
+    return 'unknown';
   }
-  return 'unknown';
+  const [head, tail = ''] = host.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const groups = host.includes('::') ? [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
+    // IPv4-mapped (::ffff:a.b.c.d): the IPv4 bucket.
+    const [hi, lo] = groups.slice(6).map((g) => parseInt(g, 16));
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return `${groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':')}::/64`;
 }
 
 /** The `[id]` of a dynamic route: anything but a UUID is a 404, so Postgres is never sent a malformed uuid. */

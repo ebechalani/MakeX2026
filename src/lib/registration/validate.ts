@@ -12,8 +12,12 @@ export type Check<T> = { ok: true; value: T } | { ok: false; field: string; erro
 export const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
-/** Control characters, zero-width and invisible characters, direction marks and overrides: they let two names look the same. */
-export const FORBIDDEN_CHARS_RE = /[\p{Cc}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u;
+/**
+ * Control characters, zero-width and invisible characters, direction marks and overrides: they let two names look the
+ * same. Also a lone UTF-16 surrogate (\p{Cs} with the u flag never matches a pair, so emoji pass): JSON can carry one,
+ * and Postgres refuses it, which would end the request with a 500.
+ */
+export const FORBIDDEN_CHARS_RE = /[\p{Cc}\p{Cs}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u;
 
 const NAME_RE = /^[\p{L}\p{M}](?:[\p{L}\p{M} .'’-]*[\p{L}\p{M}.])?$/u;
 const PHONE_RE = /^\+?\d{7,15}$/;
@@ -83,10 +87,13 @@ export function cleanLine(v: unknown): string {
   return v.normalize('NFC').trim().replace(/\s+/g, ' ');
 }
 
-/** NFC, \r\n becomes \n, each line trimmed, the whole trimmed. The validators allow at most 20 lines. */
+/**
+ * NFC, \r\n becomes \n, a tab becomes a space (pasted from a bank statement or a spreadsheet), each line trimmed, the
+ * whole trimmed. The validators allow at most 20 lines.
+ */
 export function cleanMultiline(v: unknown): string {
   if (typeof v !== 'string') return '';
-  return v.normalize('NFC').replace(/\r\n/g, '\n').split('\n').map((line) => line.trim()).join('\n').trim();
+  return v.normalize('NFC').replace(/\r\n/g, '\n').replace(/\t/g, ' ').split('\n').map((line) => line.trim()).join('\n').trim();
 }
 
 /** A string is trimmed and lower-cased; anything else becomes ''. */
@@ -109,9 +116,9 @@ function personName(raw: unknown, field: string, error: string, min: number, max
   return NAME_RE.test(c.value) ? c : fail(field, error);
 }
 
-/** Multi-line text: \n is the only control character allowed, at most 20 lines, a length in code points. */
+/** Multi-line text: \n is the only control character kept (a tab becomes a space), at most 20 lines, a length in code points. */
 function multilineText(raw: unknown, field: string, error: string, min: number, max: number): Check<string> {
-  if (typeof raw !== 'string' || FORBIDDEN_CHARS_RE.test(raw.replace(/\r\n/g, '\n').replace(/\n/g, ''))) return fail(field, error);
+  if (typeof raw !== 'string' || FORBIDDEN_CHARS_RE.test(raw.replace(/\r\n/g, '\n').replace(/[\n\t]/g, ''))) return fail(field, error);
   const v = cleanMultiline(raw);
   const n = len(v);
   if (n < min || n > max || v.split('\n').length > 20) return fail(field, error);

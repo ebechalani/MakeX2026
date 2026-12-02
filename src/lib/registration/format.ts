@@ -4,6 +4,7 @@ import type { Account, Payment, Statement, WindowState } from './types';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
   'November', 'December'];
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** `USD 1,200.00`, `-USD 35.50`: the currency code, a plain space (never U+00A0), two decimals. */
 export function formatMoney(cents: number, currency: string): string {
@@ -23,15 +24,18 @@ export function formatDate(isoDate: string): string {
   return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
 }
 
-/** A timestamp in Beirut time: `2 Dec 2026, 14:05`. An invalid timestamp is returned unchanged. */
+/**
+ * A timestamp in Beirut time: `2 Dec 2026, 14:05`. An invalid timestamp is returned unchanged. Intl gives the Beirut
+ * day and time; the month name comes from a fixed list, because the ICU data of browsers differ (en-GB writes "Sept").
+ */
 export function formatDateTime(isoTimestamp: string): string {
   const date = new Date(isoTimestamp);
   if (Number.isNaN(date.getTime())) return isoTimestamp;
   const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Beirut', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: 'Asia/Beirut', day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
-  return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')}`;
+  return `${Number(part('day'))} ${SHORT_MONTHS[Number(part('month')) - 1]} ${part('year')}, ${part('hour')}:${part('minute')}`;
 }
 
 export interface StatementWords {

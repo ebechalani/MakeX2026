@@ -5,8 +5,10 @@ import type { NextRequest } from 'next/server';
 import { todayIn } from '@/lib/registration/logic';
 import { getStore } from '@/lib/registration/server/get-store';
 import { assertSameOrigin, fail, HttpError, json, readMultipart, valid } from '@/lib/registration/server/http';
+import { attemptKey } from '@/lib/registration/server/rate-limit';
 import { receiptPath, sniffReceipt } from '@/lib/registration/server/receipts';
 import { requireApproved, requireSchool } from '@/lib/registration/server/session';
+import type { Store } from '@/lib/registration/server/store';
 import { RECEIPT_MAX_BYTES, RECEIPT_REQUEST_MAX_BYTES, type Payment } from '@/lib/registration/types';
 import { validatePaymentFields } from '@/lib/registration/validate';
 
@@ -14,12 +16,36 @@ import { validatePaymentFields } from '@/lib/registration/validate';
 // window does not apply. The account comes from the session; the type comes from the bytes; the path from the server.
 
 const MAX_PENDING = 20;
+const SLOT_WINDOW_MS = 15 * 60_000; // longer than any function may run on Vercel
 const S = {
   waiting: 'You have 20 payment receipts that are not verified yet. Please wait until MakeX Lebanon verifies them.',
   attach: 'Attach the receipt (photo or PDF).',
   size: 'The receipt must be 4 MB or smaller.',
   type: 'The receipt must be a JPEG, PNG or WebP photo, or a PDF.',
 } as const;
+
+/**
+ * At most 20 receipts per school wait for verification, also when uploads arrive at the same time. Each upload records
+ * a slot first (a row of reg_login_attempts keyed by the account, as beginAttempt records an attempt), then counts the
+ * slots and the pending payments together, its own slot included: uploads that run at the same time see each other, so
+ * the receipts kept never pass 20. The caller removes the slot once the payment row exists or the upload failed; a slot
+ * left by a function that died no longer counts after 15 minutes.
+ */
+async function holdReceiptSlot(store: Store, accountId: string, now: Date): Promise<string[]> {
+  const keyHash = attemptKey('account', `receipt:${accountId}`); // never a username: those have no ':'
+  const ids = await store.attempts.record([{ scope: 'account', key_hash: keyHash }]);
+  try {
+    const [slots, payments] = await Promise.all([
+      store.attempts.since([keyHash], new Date(now.getTime() - SLOT_WINDOW_MS)),
+      store.payments.list({ accountId }),
+    ]);
+    if (slots.length + payments.filter((p) => p.status === 'pending').length > MAX_PENDING) throw new HttpError(429, S.waiting);
+    return ids;
+  } catch (e) {
+    await store.attempts.remove(ids).catch(() => {});
+    throw e;
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,7 +57,11 @@ export async function POST(req: NextRequest) {
     // Before the body is read: at most 20 receipts per school wait for verification.
     const sent = await store.payments.list({ accountId: account.id });
     if (sent.filter((p) => p.status === 'pending').length >= MAX_PENDING) throw new HttpError(429, S.waiting);
-    const form = await readMultipart(req, RECEIPT_REQUEST_MAX_BYTES);
+    const form = await readMultipart(req, RECEIPT_REQUEST_MAX_BYTES).catch((e: unknown) => {
+      // Over the request cap: the receipt is the only large part of this form (a large PDF is not made smaller in the browser).
+      if (e instanceof HttpError && e.status === 413) throw new HttpError(413, S.size, { field: 'receipt' });
+      throw e;
+    });
     // Only these four text fields and the file are read; any other form field is ignored (D17).
     const value = valid(validatePaymentFields(
       { method: form.get('method'), amount: form.get('amount'), paid_on: form.get('paid_on'), reference: form.get('reference') },
@@ -43,21 +73,26 @@ export async function POST(req: NextRequest) {
     const bytes = Buffer.from(await file.arrayBuffer()); // a Buffer: a File would be uploaded with its declared type
     const sniffed = sniffReceipt(bytes); // the declared type and the file name are ignored
     if (!sniffed) throw new HttpError(415, S.type, { field: 'receipt' });
-    const paymentId = randomUUID();
-    const path = receiptPath(account.id, paymentId, sniffed.ext);
-    await store.receipts.put(path, bytes, sniffed.type);
+    const slot = await holdReceiptSlot(store, account.id, now); // uploads sent at once
     let payment: Payment;
     try {
-      payment = await store.payments.insert(
-        {
-          id: paymentId, account_id: account.id, method: value.method, amount_cents: value.amount_cents, paid_on: value.paid_on,
-          reference: value.reference, receipt_path: path, receipt_type: sniffed.type,
-        },
-        now,
-      );
-    } catch (e) {
-      await store.receipts.remove([path]).catch(() => {});
-      throw e;
+      const paymentId = randomUUID();
+      const path = receiptPath(account.id, paymentId, sniffed.ext);
+      await store.receipts.put(path, bytes, sniffed.type);
+      try {
+        payment = await store.payments.insert(
+          {
+            id: paymentId, account_id: account.id, method: value.method, amount_cents: value.amount_cents, paid_on: value.paid_on,
+            reference: value.reference, receipt_path: path, receipt_type: sniffed.type,
+          },
+          now,
+        );
+      } catch (e) {
+        await store.receipts.remove([path]).catch(() => {});
+        throw e;
+      }
+    } finally {
+      await store.attempts.remove(slot).catch(() => {});
     }
     return json({ payment }, 201);
   } catch (e) {

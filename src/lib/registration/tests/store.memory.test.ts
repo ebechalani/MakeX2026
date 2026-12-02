@@ -53,6 +53,31 @@ describe('memory store: parity with the SQL constraints', () => {
     await assert.rejects(store.categories.update(cat.id, { name: 'Cadet', min_age: 9, max_age: 8, price_cents: null, active: true, sort_order: 1 }, T0),
       /check constraint/);
   });
+  test('text with a lone UTF-16 surrogate is refused, as Postgres refuses it; an emoji (a surrogate pair) is stored', async () => {
+    const store = memoryStore();
+    const LONE = /lone UTF-16 surrogate/;
+    await assert.rejects(store.accounts.insert({ ...account('school1'), org_name: 'Demo \uD800 School' }, T0), LONE);
+    await assert.rejects(store.accounts.insert({ ...account('school1'), contact_name: 'Sam \uDC00' }, T0), LONE);
+    const a = await store.accounts.insert({ ...account('school1'), org_name: 'Demo \u{1F332} School' }, T0);
+    assert.equal(a.org_name, 'Demo \u{1F332} School');
+    const [cat] = await store.categories.list();
+    const student = { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', team_name: null, parent_phone: null };
+    await assert.rejects(store.students.insert(a.id, { ...student, team_name: 'Team \uD800' }, T0), LONE);
+    const st = await store.students.insert(a.id, student, T0);
+    await assert.rejects(store.students.update(st.id, { ...student, last_name: 'Had\uDBFFdad' }, T0), LONE);
+    const id = randomUUID();
+    const payment = { id, account_id: a.id, method: 'cash' as const, amount_cents: 100, paid_on: '2026-12-01', reference: 'R \uD800',
+      receipt_path: `${a.id}/${id}/${randomUUID()}.jpg`, receipt_type: 'image/jpeg' as const };
+    await assert.rejects(store.payments.insert(payment, T0), LONE);
+    await store.payments.insert({ ...payment, reference: '' }, T0);
+    await assert.rejects(store.payments.review(id, 'rejected', 'Wrong \uDC00', T0), LONE);
+    await assert.rejects(store.categories.update(cat.id, { name: 'Cadet \uD800', min_age: null, max_age: null, price_cents: null, active: true,
+      sort_order: 1 }, T0), LONE);
+    const s = await store.settings.get();
+    await assert.rejects(store.settings.update({ ...s, bank_details: 'IBAN \uD800' }, T0), LONE);
+    assert.equal((await store.settings.get()).bank_details, '', 'nothing was changed');
+    assert.equal((await store.payments.byId(id))?.status, 'pending');
+  });
   test('reads are copies: changing a returned object changes nothing in the store', async () => {
     const store = memoryStore();
     const a = await store.accounts.insert(account('school1'), T0);

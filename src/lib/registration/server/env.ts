@@ -1,7 +1,10 @@
 import 'server-only';
 
-// Every variable is read inside a function, on every call, never at module top level: `next build` loads the
-// route modules to collect their configuration, and a module that reads or checks variables at import fails it.
+// Every variable is read inside a function, never at module top level: `next build` loads the route modules to collect
+// their configuration, and a module that reads or checks variables at import fails it. The server-only variables are
+// read on every call. The two NEXT_PUBLIC_ ones are not: `next build` writes their build-time values into the server
+// code too, so a change needs a new build (Vercel: Redeploy). The anon-key check below therefore sees the value that
+// the browsers also receive, which is the one that must not hold a secret.
 
 /** True when the public anon key variable holds a secret: an sb_secret_ key, the service key itself, or a service_role JWT. */
 function anonKeyHoldsSecret(anonKey: string | undefined, serviceKey: string | undefined): boolean {

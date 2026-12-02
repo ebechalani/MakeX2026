@@ -2,9 +2,9 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMMON_PASSWORDS } from '@/lib/registration/common-passwords';
 import {
-  centsToInput, cleanLine, cleanMultiline, normaliseUsername, parseAmountToCents, validateAccountStatus, validateAdminConfirm,
-  validateCategory, validateLogin, validateNewPassword, validatePaymentFields, validateReview, validateSettings, validateSignup,
-  validateStudent, type Check,
+  centsToInput, cleanLine, cleanMultiline, FORBIDDEN_CHARS_RE, normaliseUsername, parseAmountToCents, validateAccountStatus,
+  validateAdminConfirm, validateCategory, validateLogin, validateNewPassword, validatePaymentFields, validateReview, validateSettings,
+  validateSignup, validateStudent, type Check,
 } from '@/lib/registration/validate';
 
 function ok<T>(c: Check<T>): T {
@@ -348,6 +348,27 @@ describe('settings (validateSettings)', () => {
   test('contact_details: 1 to 300 characters', () => {
     ok(validateSettings({ ...GOOD_SETTINGS, contact_details: 'x'.repeat(300) }));
     for (const v of ['', '   ', 'x'.repeat(301), undefined]) bad(validateSettings({ ...GOOD_SETTINGS, contact_details: v }), 'contact_details', S.contactDetails);
+  });
+});
+
+describe('lone UTF-16 surrogates (Postgres refuses such text: the route would answer 500)', () => {
+  const LONE = ['\uD800', '\uDFFF', 'a\uDC00b'];
+  test('FORBIDDEN_CHARS_RE matches a lone surrogate, not an emoji (a surrogate pair)', () => {
+    for (const s of LONE) assert.equal(FORBIDDEN_CHARS_RE.test(s), true, JSON.stringify(s));
+    assert.equal(FORBIDDEN_CHARS_RE.test('Cedar \u{1F332} School'), false);
+  });
+  test('every free-text field refuses one with its sentence; an emoji is fine', () => {
+    for (const lone of LONE) {
+      bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo ${lone} School` }), 'org_name', S.orgName);
+      bad(validateStudent({ ...GOOD_STUDENT, team_name: `Team ${lone}` }, CTX), 'team_name', S.team);
+      bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT ${lone}` }, { today: '2027-01-20' }), 'reference', S.reference);
+      bad(validateReview({ status: 'rejected', note: `Wrong ${lone} amount` }), 'note', S.noteRequired);
+      bad(validateCategory({ ...GOOD_CATEGORY, name: `Fire ${lone} Cadet` }), 'name', S.categoryName);
+      bad(validateSettings({ ...GOOD_SETTINGS, bank_details: `IBAN ${lone}` }), 'bank_details', S.details);
+      bad(validateSettings({ ...GOOD_SETTINGS, contact_details: `WhatsApp ${lone}` }), 'contact_details', S.contactDetails);
+    }
+    assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, org_name: 'Cedar \u{1F332} School' })).org_name, 'Cedar \u{1F332} School');
+    assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: 'Robots \u{1F916}' }, CTX)).team_name, 'Robots \u{1F916}');
   });
 });
 

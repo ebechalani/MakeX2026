@@ -27,14 +27,18 @@ export async function hashPassword(pw: string): Promise<string> {
 }
 
 const HASH_RE = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9_-]{16,})\$([A-Za-z0-9_-]{22,})$/;
-let dummyHash: Promise<string> | undefined;
+/**
+ * The hash an unknown username is checked against: the parameters of hashPassword, made once from random bytes that were
+ * thrown away. A constant, so that even the first unknown username of a process costs one scrypt run, not two.
+ */
+const DUMMY_HASH = 'scrypt$32768$8$3$GGIsQPSYDCBQjWU9uAasZQ$stTsAf2OzNaod4EceasgigXMqS5ezWvy08tiXsgsQdE';
 
 /**
  * Constant-time check. Only N = 2^14 to 2^17 (a power of two), r = 8 and p = 1 to 8 are accepted. An unknown username
  * (stored = null) is checked against a dummy hash, so it costs the same time and returns false.
  */
 export async function verifyPassword(pw: string, stored: string | null): Promise<boolean> {
-  const target = stored ?? (await (dummyHash ??= hashPassword(randomBytes(24).toString('base64url'))));
+  const target = stored ?? DUMMY_HASH;
   const m = HASH_RE.exec(target);
   if (!m) return false;
   const n = Number(m[1]);

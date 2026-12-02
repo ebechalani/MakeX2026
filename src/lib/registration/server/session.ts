@@ -34,9 +34,22 @@ function storedHash(kind: SessionKind, token: string): string | null {
   return password === null ? null : sha256Hex(`${token}:${sha256Hex(password)}`);
 }
 
-/** Read from request.cookies: next/headers cookies() throws outside a Next request scope (tests). */
+/** How many times the Cookie header names this cookie, split as Next splits it (request.cookies keeps only the last). */
+function cookieCount(req: NextRequest, name: string): number {
+  const pairs = (req.headers.get('cookie') ?? '').split(/; */);
+  return pairs.filter((pair) => (pair.includes('=') ? pair.slice(0, pair.indexOf('=')) : pair) === name).length;
+}
+
+/**
+ * Read from request.cookies: next/headers cookies() throws outside a Next request scope (tests). Two cookies of one name
+ * mean that another one was planted with a wider path (a script on the portal's origin can do that, see D16): the
+ * browser sends it last, request.cookies would keep it, and the school would work inside the planter's account. Then
+ * there is no session at all.
+ */
 export function readSessionCookie(req: NextRequest, kind: SessionKind): string | null {
-  const value = req.cookies.get(SESSIONS[kind].cookie)?.value;
+  const name = SESSIONS[kind].cookie;
+  if (cookieCount(req, name) > 1) return null;
+  const value = req.cookies.get(name)?.value;
   return value && SESSION_TOKEN_RE.test(value) ? value : null;
 }
 

@@ -1,5 +1,5 @@
 import 'server-only';
-import { checkEligibility, duplicateMessage, findDuplicate, registrationWindow, todayIn } from '../logic';
+import { checkEligibility, duplicateMessage, findDuplicate, registrationWindow, sameStudent, todayIn } from '../logic';
 import type { Account, Category, Settings, Student, StudentFields } from '../types';
 import { UUID_RE, validateStudent } from '../validate';
 import { DuplicateError } from './errors';
@@ -82,12 +82,20 @@ export async function addStudent(store: Store, actor: Actor, body: Record<string
   assertEligible(value, category, settings);
   const duplicate = findDuplicate(value, existing, settings.allow_multi_category);
   if (duplicate) throw new HttpError(409, duplicateMessage(duplicate, value, categories));
+  let student: Student;
   try {
-    return await store.students.insert(accountId, value, now);
+    student = await store.students.insert(accountId, value, now);
   } catch (e) {
     if (isDuplicateError(e)) throw sameCategoryConflict(accountId, value, categories);
     throw e;
   }
+  // Insert, then count (as the rate limits record, then count): of two adds sent at once near the cap, neither can
+  // count without the other, so the registrations kept never pass 500.
+  if (actor.kind === 'school' && (await store.students.list({ accountId })).length > MAX_REGISTRATIONS) {
+    await store.students.remove(student.id);
+    throw new HttpError(400, S.cap);
+  }
+  return student;
 }
 
 /** Change: all fields are sent; the account of the student never changes. */
@@ -103,7 +111,10 @@ export async function changeStudent(store: Store, actor: Actor, studentId: strin
   // Students already registered are not checked again when only their name, team or phone changes.
   if (categoryChanged || value.date_of_birth !== student.date_of_birth) assertEligible(value, category, settings);
   const others = await store.students.list({ accountId: student.account_id });
-  const duplicate = findDuplicate(value, others, settings.allow_multi_category, student.id);
+  // The one-category rule applies to a new child or a new category, not to a registration made while the setting allowed
+  // it: when only the team or the phone changes, the child stays editable (D11), as the age is not checked again (3.2).
+  const sameRegistration = sameStudent(value, student) && !categoryChanged;
+  const duplicate = findDuplicate(value, others, settings.allow_multi_category || sameRegistration, student.id);
   if (duplicate) throw new HttpError(409, duplicateMessage(duplicate, value, categories));
   let updated: Student | null;
   try {

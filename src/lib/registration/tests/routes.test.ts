@@ -512,9 +512,11 @@ describe('5. an approved school adds students', () => {
     assert.equal((await saveSettings(admin, { allow_multi_category: false })).status, 200);
     const third = await addStudent(s.cookie, studentBody((await category('capelli-soccer')).id));
     assert.equal(third.status, 409);
-    assert.deepEqual(await bodyOf(third), {
-      error: 'Ali Haddad, born 5 March 2018, is already registered in Fire Fighter 8–9. A student can be registered in one category only.',
-    });
+    // It names one of the two registrations: two adds in the same millisecond share created_at, and the list order then
+    // falls back to the random id.
+    const { error } = (await bodyOf(third)) as { error: string };
+    assert.ok(['Fire Fighter 8–9', 'MakeX Inspire — Code Courier 8–12'].some((label) =>
+      error === `Ali Haddad, born 5 March 2018, is already registered in ${label}. A student can be registered in one category only.`), error);
     const byOrganiser = await adminAdd(admin, { ...studentBody((await category('capelli-soccer')).id), account_id: s.id });
     assert.equal(byOrganiser.status, 409, 'the duplicate rules apply to the organiser too');
   });

@@ -38,6 +38,10 @@ function constraint(ok: boolean, what: string, name: string): void {
 function foreignKey(ok: boolean, what: string, name: string): void {
   if (!ok) throw new Error(`${what}: violates foreign key constraint "${name}"`);
 }
+/** Postgres refuses text with a lone UTF-16 surrogate (22P02 when PostgREST reads the JSON body); an emoji is a pair and passes. */
+function wellFormed(what: string, ...texts: unknown[]): void {
+  for (const t of texts) if (typeof t === 'string' && /\p{Cs}/u.test(t)) throw new Error(`${what}: invalid input: a lone UTF-16 surrogate`);
+}
 
 const time = (s: string): number => Date.parse(s);
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -113,6 +117,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
   }
 
   function checkStudentRow(r: Student, what: string): void {
+    wellFormed(what, r.first_name, r.last_name, r.team_name, r.parent_phone);
     foreignKey(categories.has(r.category_id), what, 'reg_students_category_id_fkey');
     constraint(charLen(r.first_name) >= 1 && charLen(r.first_name) <= 60 && spaceTrimmed(r.first_name), what, 'reg_students_first_name_check');
     constraint(charLen(r.last_name) >= 1 && charLen(r.last_name) <= 60 && spaceTrimmed(r.last_name), what, 'reg_students_last_name_check');
@@ -126,6 +131,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
   }
 
   function checkPaymentReview(r: PaymentRecord, what: string): void {
+    wellFormed(what, r.review_note);
     constraint((r.status === 'pending') === (r.reviewed_at === null), what, 'reg_payments_reviewed');
     constraint(r.status !== 'rejected' || (r.review_note ?? '').replace(/^ +| +$/g, '').length > 0, what, 'reg_payments_reject_note');
     constraint(r.review_note === null || charLen(r.review_note) <= 500, what, 'reg_payments_review_note_check');
@@ -137,6 +143,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
     accounts: {
       async insert(row, now) {
         const what = 'account insert';
+        wellFormed(what, row.username, row.password_hash, row.org_name, row.contact_name, row.phone, row.email);
         constraint(typeof row.username === 'string' && USERNAME_RE.test(row.username), what, 'reg_accounts_username_check');
         constraint(typeof row.password_hash === 'string' && row.password_hash.startsWith('scrypt$'), what, 'reg_accounts_password_hash_check');
         constraint(charLen(row.org_name) >= 2 && charLen(row.org_name) <= 120 && spaceTrimmed(row.org_name), what, 'reg_accounts_org_name_check');
@@ -266,6 +273,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
         const r = categories.get(id);
         if (!r) return null;
         const what = 'category update';
+        wellFormed(what, patch.name);
         constraint(charLen(patch.name) >= 2 && charLen(patch.name) <= 80 && spaceTrimmed(patch.name), what, 'reg_categories_name_check');
         const minAge = patch.min_age ?? null, maxAge = patch.max_age ?? null, price = patch.price_cents ?? null;
         constraint(intOrNullIn(minAge, 0, 99), what, 'reg_categories_min_age_check');
@@ -293,6 +301,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
       async update(patch, now) {
         if (!settings) throw new NotSetUpError('reg_settings row missing');
         const what = 'settings update';
+        wellFormed(what, patch.bank_details, patch.omt_details, patch.whish_details, patch.contact_details);
         constraint(typeof patch.registration_open === 'boolean' && typeof patch.allow_multi_category === 'boolean', what,
           'reg_settings_not_null');
         const closingDate = patch.closing_date ?? null;
@@ -369,6 +378,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
       },
       async insert(row, now) {
         const what = 'payment insert';
+        wellFormed(what, row.reference);
         constraint(typeof row.id === 'string' && UUID_RE.test(row.id), what, 'reg_payments_id_uuid');
         foreignKey(accounts.has(row.account_id), what, 'reg_payments_account_id_fkey');
         constraint(PAYMENT_METHODS.includes(row.method), what, 'reg_payments_method_check');
