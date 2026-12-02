@@ -1,0 +1,296 @@
+// Dates, ages, categories, duplicates, statements and search. Pure and browser-safe: imports types and format only.
+import { formatDate } from './format';
+import type { Account, Category, Payment, Settings, Statement, Student, WindowState } from './types';
+
+export const BEIRUT_TZ = 'Asia/Beirut';
+
+/** Today's date (`YYYY-MM-DD`) in a time zone, Beirut by default. */
+export function todayIn(now: Date, timeZone: string = BEIRUT_TZ): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+/** `YYYY-MM-DD` that names a real day (`2027-02-30` is false). */
+export function isIsoDate(s: string): boolean {
+  if (typeof s !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const date = utcDate(y, mo, d);
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+}
+
+/** Arabic-Indic (U+0660–U+0669) and Eastern Arabic-Indic (U+06F0–U+06F9) digits become 0–9; nothing else changes. */
+export function toAsciiDigits(v: string): string {
+  return v.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (c) => {
+    const code = c.charCodeAt(0);
+    return String(code >= 0x06f0 ? code - 0x06f0 : code - 0x0660);
+  });
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function isoFromUtc(date: Date): string {
+  return `${String(date.getUTCFullYear()).padStart(4, '0')}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+}
+
+/** The student form's three fields: day 1–2 digits, month 1–12, year 4 digits, and a real date; else null. */
+export function dateFromParts(day: string, month: string, year: string): string | null {
+  const d = toAsciiDigits(String(day ?? '')).trim();
+  const m = toAsciiDigits(String(month ?? '')).trim();
+  const y = toAsciiDigits(String(year ?? '')).trim();
+  if (!/^\d{1,2}$/.test(d) || !/^\d{1,2}$/.test(m) || !/^\d{4}$/.test(y)) return null;
+  const mo = Number(m);
+  if (mo < 1 || mo > 12) return null;
+  const iso = `${y}-${pad2(mo)}-${pad2(Number(d))}`;
+  return isIsoDate(iso) ? iso : null;
+}
+
+/** `2018-03-05` → `{ day: '5', month: '3', year: '2018' }` (edit mode and prefill); anything else gives empty parts. */
+export function dateParts(isoDate: string): { day: string; month: string; year: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate ?? '');
+  if (!m) return { day: '', month: '', year: '' };
+  return { day: String(Number(m[3])), month: String(Number(m[2])), year: m[1] };
+}
+
+function ymd(iso: string): [number, number, number] {
+  return [Number(iso.slice(0, 4)), Number(iso.slice(5, 7)), Number(iso.slice(8, 10))];
+}
+
+/** Age in full years on a date. A child born on 29 February turns a year older on 1 March in other years. */
+export function ageOn(dateOfBirth: string, onDate: string): number {
+  const [by, bm, bd] = ymd(dateOfBirth);
+  const [y, m, d] = ymd(onDate);
+  return y - by - ((m < bm || (m === bm && d < bd)) ? 1 : 0);
+}
+
+/** `4–5`, `7`, `14 and over`, `up to 12`, `all ages`. */
+export function ageRangeLabel(min: number | null, max: number | null): string {
+  if (min !== null && max !== null) return min === max ? `${min}` : `${min}–${max}`;
+  if (min !== null) return `${min} and over`;
+  if (max !== null) return `up to ${max}`;
+  return 'all ages';
+}
+
+/** `Fire Cadet 4–5`, `Fire Cadet 7`, `Fire Chief 14+`, `Fire Cadet up to 5`, `Drone (all ages)`. */
+export function categoryLabel(c: Pick<Category, 'name' | 'min_age' | 'max_age'>): string {
+  const { name, min_age: min, max_age: max } = c;
+  if (min !== null && max !== null) return min === max ? `${name} ${min}` : `${name} ${min}–${max}`;
+  if (min !== null) return `${name} ${min}+`;
+  if (max !== null) return `${name} up to ${max}`;
+  return `${name} (all ages)`;
+}
+
+/** sort_order, then name (a new array; ties keep the input order). */
+export function sortCategories(cs: Category[]): Category[] {
+  return [...cs].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'en'));
+}
+
+/** The same month and day n years before; 29 February becomes 28 February when that year is not a leap year. */
+function yearsBefore(iso: string, years: number): string {
+  const [y, m, d] = ymd(iso);
+  const target = y - years;
+  const leap = (target % 4 === 0 && target % 100 !== 0) || target % 400 === 0;
+  const day = m === 2 && d === 29 && !leap ? 28 : d;
+  return `${String(target).padStart(4, '0')}-${pad2(m)}-${pad2(day)}`;
+}
+
+/** A UTC date for y-m-d; setUTCFullYear also handles years below 100, which Date.UTC would move to 19xx. */
+function utcDate(y: number, m: number, d: number): Date {
+  const date = new Date(0);
+  date.setUTCFullYear(y, m - 1, d);
+  return date;
+}
+
+function dayAfter(iso: string): string {
+  const [y, m, d] = ymd(iso);
+  return isoFromUtc(utcDate(y, m, d + 1));
+}
+
+/**
+ * The dates of birth a category accepts on the reference date: `to` is the latest date old enough (null without a
+ * minimum), `from` the earliest date young enough (null without a maximum). Fire Cadet 4–5 on 2027-01-01 gives
+ * from 2021-01-02 to 2023-01-01.
+ */
+export function birthRange(min: number | null, max: number | null, referenceDate: string): { from: string | null; to: string | null } {
+  return {
+    from: max === null ? null : dayAfter(yearsBefore(referenceDate, max + 1)),
+    to: min === null ? null : yearsBefore(referenceDate, min),
+  };
+}
+
+export function birthRangeText(min: number | null, max: number | null, referenceDate: string): string {
+  const { from, to } = birthRange(min, max, referenceDate);
+  if (from !== null && to !== null) return `born ${formatDate(from)} to ${formatDate(to)}`;
+  if (to !== null) return `born ${formatDate(to)} or before`;
+  if (from !== null) return `born ${formatDate(from)} or after`;
+  return 'any age';
+}
+
+function acceptsAge(c: Pick<Category, 'min_age' | 'max_age'>, age: number): boolean {
+  return (c.min_age === null || age >= c.min_age) && (c.max_age === null || age <= c.max_age);
+}
+
+/** The given categories whose age range accepts this date of birth, in category order. */
+export function fittingCategories(dateOfBirth: string, categories: Category[], referenceDate: string): Category[] {
+  const age = ageOn(dateOfBirth, referenceDate);
+  return sortCategories(categories.filter((c) => acceptsAge(c, age)));
+}
+
+export type Eligibility = { ok: true; age: number } | { ok: false; age: number; error: string };
+
+/** The age on the reference date must be inside the category's range; open categories accept every age. */
+export function checkEligibility(s: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth'>, c: Category, referenceDate: string): Eligibility {
+  const age = ageOn(s.date_of_birth, referenceDate);
+  if (acceptsAge(c, age)) return { ok: true, age };
+  const first = (s.first_name ?? '').trim();
+  const last = (s.last_name ?? '').trim();
+  const who = first && last ? `${first} ${last}` : 'This student';
+  return {
+    ok: false, age,
+    error: `${who} is ${age} ${age === 1 ? 'year' : 'years'} old on ${formatDate(referenceDate)}, so cannot be registered in ${categoryLabel(c)}.`,
+  };
+}
+
+/** NFC, lower case, whitespace runs collapsed, trimmed. */
+function normName(v: string): string {
+  return (v ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** The same child: names equal after normalisation, and the same date of birth. */
+export function sameStudent(a: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth'>,
+  b: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth'>): boolean {
+  return a.date_of_birth === b.date_of_birth && normName(a.first_name) === normName(b.first_name)
+    && normName(a.last_name) === normName(b.last_name);
+}
+
+export function studentKey(s: Pick<Student, 'account_id' | 'first_name' | 'last_name' | 'date_of_birth'>): string {
+  return `${s.account_id}|${normName(s.first_name)}|${normName(s.last_name)}|${s.date_of_birth}`;
+}
+
+/** Children, not registrations: a child in two categories of one school counts once. */
+export function countStudents(students: Pick<Student, 'account_id' | 'first_name' | 'last_name' | 'date_of_birth'>[]): number {
+  return new Set(students.map(studentKey)).size;
+}
+
+export type Duplicate = { kind: 'same_category' | 'other_category'; existing: Student };
+
+/** Against the same school's students: the same category first; another category only when multi-category is off. */
+export function findDuplicate(candidate: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth' | 'category_id'>,
+  existing: Student[], allowMultiCategory: boolean, exceptId?: string): Duplicate | null {
+  const same = existing.filter((e) => e.id !== exceptId && sameStudent(e, candidate));
+  const inCategory = same.find((e) => e.category_id === candidate.category_id);
+  if (inCategory) return { kind: 'same_category', existing: inCategory };
+  if (!allowMultiCategory && same.length > 0) return { kind: 'other_category', existing: same[0] };
+  return null;
+}
+
+export function duplicateMessage(d: Duplicate, candidate: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth'>,
+  categories: Category[]): string {
+  const c = categories.find((x) => x.id === d.existing.category_id);
+  const label = c ? categoryLabel(c) : 'another category';
+  const text = `${candidate.first_name.trim()} ${candidate.last_name.trim()}, born ${formatDate(candidate.date_of_birth)}, `
+    + `is already registered in ${label}.`;
+  return d.kind === 'same_category' ? text : `${text} A student can be registered in one category only.`;
+}
+
+/** Another student of the school with the same date of birth and the same first or last name (twins exist: a warning only). */
+export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name' | 'date_of_birth'>, existing: Student[],
+  exceptId?: string): Student | null {
+  const first = normName(candidate.first_name), last = normName(candidate.last_name);
+  return existing.find((e) => e.id !== exceptId && e.date_of_birth === candidate.date_of_birth
+    && (normName(e.first_name) === first || normName(e.last_name) === last) && !sameStudent(e, candidate)) ?? null;
+}
+
+export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date'; other: Payment };
+
+/** Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or equal). */
+export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[] {
+  const ref = p.reference.trim().toLowerCase();
+  const out: PaymentLookalike[] = [];
+  for (const o of all) {
+    if (o.id === p.id) continue;
+    const otherRef = o.reference.trim().toLowerCase();
+    if (ref !== '' && otherRef !== '' && ref === otherRef) out.push({ kind: 'same_reference', other: o });
+    else if (o.account_id === p.account_id && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
+      && (ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
+  }
+  return out;
+}
+
+/** Digits only, without one leading 00961, 961 or 0, so that every way of typing a Lebanese number compares. */
+export function phoneSearchDigits(v: string): string {
+  const digits = toAsciiDigits(v ?? '').replace(/\D/g, '');
+  for (const prefix of ['00961', '961', '0']) if (digits.startsWith(prefix)) return digits.slice(prefix.length);
+  return digits;
+}
+
+/** An empty query matches everything; else a case-insensitive text match, or a phone match from 3 digits on. */
+export function searchMatches(query: string, texts: string[], phones: string[]): boolean {
+  const q = (query ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  if (q === '') return true;
+  if (texts.some((t) => (t ?? '').toLowerCase().includes(q))) return true;
+  const digits = phoneSearchDigits(q);
+  return digits.length >= 3 && phones.some((p) => phoneSearchDigits(p ?? '').includes(digits));
+}
+
+/** Lines per category (students × price), totals of priced categories only, payments by status, balance = due − verified. */
+export function computeStatement(students: Pick<Student, 'category_id'>[], categories: Category[],
+  payments: Pick<Payment, 'amount_cents' | 'status'>[]): Statement {
+  const counts = new Map<string, number>();
+  for (const s of students) counts.set(s.category_id, (counts.get(s.category_id) ?? 0) + 1);
+  const lines = sortCategories(categories).filter((c) => (counts.get(c.id) ?? 0) > 0).map((c) => {
+    const n = counts.get(c.id) ?? 0;
+    return { category_id: c.id, label: categoryLabel(c), students: n, price_cents: c.price_cents,
+      amount_cents: c.price_cents === null ? null : n * c.price_cents };
+  });
+  let registrations = 0, due = 0, unpricedStudents = 0, unpricedCategories = 0;
+  for (const l of lines) {
+    registrations += l.students;
+    if (l.amount_cents === null) { unpricedStudents += l.students; unpricedCategories += 1; } else due += l.amount_cents;
+  }
+  let verified = 0, pending = 0, rejected = 0;
+  for (const p of payments) {
+    if (p.status === 'verified') verified += p.amount_cents;
+    else if (p.status === 'pending') pending += p.amount_cents;
+    else if (p.status === 'rejected') rejected += p.amount_cents;
+  }
+  return { lines, students: registrations, due_cents: due, unpriced_students: unpricedStudents,
+    unpriced_categories: unpricedCategories, verified_cents: verified, pending_cents: pending, rejected_cents: rejected,
+    balance_cents: due - verified };
+}
+
+/** Closed by the switch, or after the closing date (inclusive, Beirut day; ISO strings compare as dates). */
+export function registrationWindow(s: Pick<Settings, 'registration_open' | 'closing_date'>, today: string): WindowState {
+  const closing = s.closing_date ?? null;
+  if (!s.registration_open) return { open: false, reason: 'closed', closing_date: closing, today };
+  if (closing !== null && today > closing) return { open: false, reason: 'past_closing_date', closing_date: closing, today };
+  return { open: true, reason: 'open', closing_date: closing, today };
+}
+
+/**
+ * One order for every list and the Excel file: school (when accounts are given), category order, team (students
+ * without a team last), last name, first name. Text compares with localeCompare('en', base). Stable: ties keep the
+ * input order. Two schools with the same name, or two categories with the same order and name, stay apart.
+ */
+export function sortStudents(students: Student[], categories: Category[], accounts?: Account[]): Student[] {
+  const cmp = (a: string, b: string) => a.localeCompare(b, 'en', { sensitivity: 'base' });
+  const rank = new Map(sortCategories(categories).map((c, i) => [c.id, i] as const));
+  const orgName = new Map((accounts ?? []).map((a) => [a.id, a.org_name] as const));
+  return [...students].sort((a, b) => {
+    if (accounts) {
+      const byOrg = cmp(orgName.get(a.account_id) ?? '', orgName.get(b.account_id) ?? '');
+      if (byOrg !== 0) return byOrg;
+      if (a.account_id !== b.account_id) return a.account_id < b.account_id ? -1 : 1;
+    }
+    const byCat = (rank.get(a.category_id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.category_id) ?? Number.MAX_SAFE_INTEGER);
+    if (byCat !== 0) return byCat;
+    const ta = a.team_name ?? '', tb = b.team_name ?? '';
+    if (ta === '' && tb !== '') return 1;
+    if (tb === '' && ta !== '') return -1;
+    return cmp(ta, tb) || cmp(a.last_name, b.last_name) || cmp(a.first_name, b.first_name);
+  });
+}

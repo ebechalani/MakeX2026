@@ -1,0 +1,353 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { COMMON_PASSWORDS } from '@/lib/registration/common-passwords';
+import {
+  centsToInput, cleanLine, cleanMultiline, normaliseUsername, parseAmountToCents, validateAccountStatus, validateAdminConfirm,
+  validateCategory, validateLogin, validateNewPassword, validatePaymentFields, validateReview, validateSettings, validateSignup,
+  validateStudent, type Check,
+} from '@/lib/registration/validate';
+
+function ok<T>(c: Check<T>): T {
+  assert.equal(c.ok, true, `expected ok, got ${JSON.stringify(c)}`);
+  return (c as { ok: true; value: T }).value;
+}
+function bad<T>(c: Check<T>, field: string, error: string): void {
+  assert.deepEqual(c, { ok: false, field, error });
+}
+
+const S = {
+  orgName: 'Enter the name of the school or club (2 to 120 characters).',
+  orgType: 'Choose School or Club.',
+  contactName: "Enter the contact person's full name (2 to 80 characters, letters only).",
+  phone: 'Enter a phone number with 7 to 15 digits, for example +961 3 123 456.',
+  email: 'Enter a valid e-mail address, for example name@example.com.',
+  username: 'Choose a username of 3 to 32 characters: lowercase letters, digits, dot (.), dash (-) or underscore (_).',
+  pwShort: 'Choose a password of at least 8 characters.',
+  pwLong: 'The password can have at most 200 characters.',
+  pwUsername: 'The password must not contain the username.',
+  pwEasy: 'This password is too easy to guess. Choose another one.',
+  consent: 'Please confirm that the parents or guardians agreed.',
+  login: 'Enter your username and password.',
+  firstName: "Enter the student's first name (letters only, at most 60 characters).",
+  lastName: "Enter the student's last name (letters only, at most 60 characters).",
+  dob: 'Enter the date of birth.',
+  category: 'Choose a category.',
+  team: 'The team name can have at most 60 characters.',
+  parentPhone: "Enter the parent's phone number with 7 to 15 digits, or leave it empty.",
+  method: 'Choose how you paid.',
+  amount: 'Enter the amount in numbers only, for example 120 or 120.50 (at most one million).',
+  paidOn: 'Enter the date of the payment (from 1 January 2026 to today).',
+  reference: 'The reference can have at most 100 characters.',
+  reviewStatus: 'Choose verify or reject.',
+  noteRequired: 'Write why the payment is rejected.',
+  noteLong: 'The note can have at most 500 characters.',
+  accountStatus: 'Choose approve, reject or suspend.',
+  categoryName: 'Enter the category name (2 to 80 characters).',
+  ages: 'Ages must be whole numbers from 0 to 99, or empty.',
+  ageOrder: 'The youngest age must not be above the oldest age.',
+  price: 'Enter the price, for example 50 or 50.00, or leave it empty if it is not set yet.',
+  sortOrder: 'The display order must be a whole number from 0 to 999.',
+  invalid: 'The request is not valid.',
+  referenceDate: 'Enter the reference date for ages (between 2020 and 2035).',
+  closingDate: 'Enter a valid closing date, or leave it empty.',
+  currency: 'Choose USD or EUR.',
+  details: 'This text can have at most 1000 characters.',
+  contactDetails: 'Enter how schools can contact you, for example a WhatsApp number (at most 300 characters).',
+  adminPassword: 'Enter your organiser password.',
+};
+
+const GOOD_SIGNUP = { org_name: '  Demo   School ', org_type: 'school', contact_name: 'Sam Coach', phone: '+961 3 123 456',
+  email: 'Coach@Example.org', username: 'Demo-School ', password: 'blue-river-42', consent: true };
+const CTX = { today: '2027-01-20', referenceDate: '2027-01-01' };
+const UUID = '0b7a2c1e-5d4f-4a3b-9c8d-7e6f5a4b3c2d';
+const GOOD_STUDENT = { first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', category_id: UUID, team_name: '',
+  parent_phone: '' };
+const GOOD_SETTINGS = { contact_details: 'WhatsApp +961 3 123 456', registration_open: true, closing_date: '', reference_date: '2027-01-01',
+  currency: 'USD', allow_multi_category: true, bank_details: '', omt_details: '', whish_details: '' };
+const GOOD_CATEGORY = { name: 'Fire Cadet', min_age: 4, max_age: 5, price: '', active: true, sort_order: 10 };
+const GOOD_PAYMENT = { method: 'omt', amount: '120.50', paid_on: '2027-01-20', reference: 'OMT-1' };
+const INVISIBLE = ['\u202E', '\u200B', '\u200E', '\u061C', '\uFEFF'];
+
+describe('cleaning helpers', () => {
+  test('cleanLine, cleanMultiline, normaliseUsername', () => {
+    assert.equal(cleanLine('  Demo \u00A0  School '), 'Demo School');
+    assert.equal(cleanLine(5), '');
+    assert.equal(cleanLine('e\u0301cole'), 'école');
+    assert.equal(cleanMultiline('  Bank: BLOM \r\n   IBAN: LB00 0001 \n\n'), 'Bank: BLOM\nIBAN: LB00 0001');
+    assert.equal(normaliseUsername('Demo-School '), 'demo-school');
+    assert.equal(normaliseUsername(' SCHOOL1 '), 'school1');
+    assert.equal(normaliseUsername(5), '');
+  });
+  test('amount helpers', () => {
+    const pay = { allowZero: false, maxCents: 100_000_000 };
+    assert.equal(parseAmountToCents('120', pay), 12000);
+    assert.equal(parseAmountToCents('120.5', pay), 12050);
+    assert.equal(parseAmountToCents('120.50', pay), 12050);
+    assert.equal(parseAmountToCents('120,50', pay), 12050);
+    assert.equal(parseAmountToCents('120٫5', pay), 12050);
+    assert.equal(parseAmountToCents('١٢٠', pay), 12000);
+    assert.equal(parseAmountToCents(' 7 ', pay), 700);
+    assert.equal(parseAmountToCents('1000000', pay), 100_000_000);
+    for (const v of ['1,200', '1 200', '-5', '1e3', '1000000.01', '0', '0.00', '', '.5', '5.', '1.234', '+5']) {
+      assert.equal(parseAmountToCents(v, pay), null, v);
+    }
+    assert.equal(parseAmountToCents('0', { allowZero: true, maxCents: 10_000_000 }), 0);
+    assert.equal(centsToInput(5000), '50.00');
+    assert.equal(centsToInput(5005), '50.05');
+    assert.equal(centsToInput(null), '');
+  });
+});
+
+describe('sign-up (validateSignup and validateNewPassword)', () => {
+  test('a good sign-up is cleaned and has exactly its seven keys', () => {
+    const input = { ...GOOD_SIGNUP, status: 'approved', id: 'x', created_at: 'y', website: '', consent_at: '2000-01-01T00:00:00Z' };
+    const v = ok(validateSignup(input));
+    assert.deepEqual(v, { org_name: 'Demo School', org_type: 'school', contact_name: 'Sam Coach', phone: '+9613123456',
+      email: 'coach@example.org', username: 'demo-school', password: 'blue-river-42' });
+    assert.deepEqual(Object.keys(v).sort(), ['contact_name', 'email', 'org_name', 'org_type', 'password', 'phone', 'username']);
+    assert.notEqual(v, input as unknown);
+  });
+  test('org_name', () => {
+    ok(validateSignup({ ...GOOD_SIGNUP, org_name: 'AB' }));
+    ok(validateSignup({ ...GOOD_SIGNUP, org_name: 'x'.repeat(120) }));
+    for (const v of ['', 'A', ' A ', 'x'.repeat(121), 'Demo\u202ESchool', 5]) bad(validateSignup({ ...GOOD_SIGNUP, org_name: v }), 'org_name', S.orgName);
+  });
+  test('org_type', () => {
+    assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, org_type: 'club' })).org_type, 'club');
+    for (const v of ['university', 'School', '', undefined]) bad(validateSignup({ ...GOOD_SIGNUP, org_type: v }), 'org_type', S.orgType);
+  });
+  test('contact_name', () => {
+    assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, contact_name: ' Jean-Paul  O’Brien ' })).contact_name, 'Jean-Paul O’Brien');
+    for (const v of ['S', 'Sam2', '-Sam', 'x'.repeat(81), 'Sam\u200BCoach']) {
+      bad(validateSignup({ ...GOOD_SIGNUP, contact_name: v }), 'contact_name', S.contactName);
+    }
+  });
+  test('phone', () => {
+    const phone = (v: string) => ok(validateSignup({ ...GOOD_SIGNUP, phone: v })).phone;
+    assert.equal(phone('03 123 456'), '03123456');
+    assert.equal(phone('+961 3-123 456'), '+9613123456');
+    assert.equal(phone('00961 3 123456'), '+9613123456');
+    assert.equal(phone('٠٣ ١٢٣ ٤٥٦'), '03123456');
+    assert.equal(phone('(03) 123.456'), '03123456');
+    for (const v of ['123', '+961abc', '', '+9613123456789012', '03\u202A123456']) bad(validateSignup({ ...GOOD_SIGNUP, phone: v }), 'phone', S.phone);
+  });
+  test('email', () => {
+    assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, email: 'Name@Example.COM' })).email, 'name@example.com');
+    const long = `${'a'.repeat(245)}@ex.com.lb`; // 255 characters
+    for (const v of ['a@b.co?bcc=x@evil.example', 'a@b', 'a b@c.de', '', long, 'name@example.com\uFEFF']) {
+      bad(validateSignup({ ...GOOD_SIGNUP, email: v }), 'email', S.email);
+    }
+  });
+  test('username', () => {
+    assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, username: 'Demo-School ' })).username, 'demo-school');
+    for (const v of ['ab', 'demo school', 'x'.repeat(33), 'école', '', 7]) bad(validateSignup({ ...GOOD_SIGNUP, username: v }), 'username', S.username);
+  });
+  test('password rules, in order', () => {
+    bad(validateSignup({ ...GOOD_SIGNUP, password: 'abc1234' }), 'password', S.pwShort);
+    bad(validateSignup({ ...GOOD_SIGNUP, password: undefined }), 'password', S.pwShort);
+    bad(validateSignup({ ...GOOD_SIGNUP, password: 'x'.repeat(201) }), 'password', S.pwLong);
+    ok(validateSignup({ ...GOOD_SIGNUP, password: 'xY7!'.repeat(50) }));
+    bad(validateSignup({ ...GOOD_SIGNUP, username: 'school1', password: 'school1' }), 'password', S.pwShort);
+    bad(validateSignup({ ...GOOD_SIGNUP, username: 'school1', password: 'school1!' }), 'password', S.pwUsername);
+    bad(validateSignup({ ...GOOD_SIGNUP, username: 'school1', password: 'xxSCHOOL1xx' }), 'password', S.pwUsername);
+    for (const v of ['12345678', 'password1', 'MakeX2027!', 'PASSWORD', 'my-makex-pass']) {
+      bad(validateSignup({ ...GOOD_SIGNUP, password: v }), 'password', S.pwEasy);
+    }
+  });
+  test('validateNewPassword never changes the password and skips the username rule for an empty username', () => {
+    assert.equal(ok(validateNewPassword('  spaced pass  ', 'school1')), '  spaced pass  ');
+    assert.equal(ok(validateNewPassword('school1-and-more', '')), 'school1-and-more');
+    bad(validateNewPassword('school1-and-more', 'school1', 'new_password'), 'new_password', S.pwUsername);
+    bad(validateNewPassword('short', 'school1', 'new_password'), 'new_password', S.pwShort);
+  });
+  test('consent must be true', () => {
+    for (const v of [false, 'true', 1, undefined]) bad(validateSignup({ ...GOOD_SIGNUP, consent: v }), 'consent', S.consent);
+  });
+  test('COMMON_PASSWORDS: 150 to 300 entries, lower case, at least 8 characters', () => {
+    assert.ok(COMMON_PASSWORDS.size >= 150 && COMMON_PASSWORDS.size <= 300, String(COMMON_PASSWORDS.size));
+    for (const p of COMMON_PASSWORDS) {
+      assert.equal(p, p.toLowerCase());
+      assert.ok(p.length >= 8, p);
+    }
+    for (const p of ['password', '12345678', '123456789', 'qwertyuiop', 'iloveyou', 'password1', 'lebanon1', 'beirut123', 'robotics']) {
+      assert.ok(COMMON_PASSWORDS.has(p), p);
+    }
+  });
+});
+
+describe('log-in (validateLogin)', () => {
+  test('normalised username and an untouched password', () => {
+    assert.deepEqual(ok(validateLogin({ username: ' SCHOOL1 ', password: ' x ', extra: 1 })), { username: 'school1', password: ' x ' });
+  });
+  test('refusals', () => {
+    bad(validateLogin({ username: 'ab', password: 'secret' }), 'username', S.login);
+    bad(validateLogin({ password: 'secret' }), 'username', S.login);
+    bad(validateLogin({ username: 'school1', password: '' }), 'password', S.login);
+    bad(validateLogin({ username: 'school1', password: 'x'.repeat(201) }), 'password', S.login);
+    bad(validateLogin({ username: 'school1', password: 12345678 }), 'password', S.login);
+  });
+});
+
+describe('students (validateStudent)', () => {
+  test('a good student has exactly the six StudentFields keys, also with extra keys', () => {
+    const input = { ...GOOD_STUDENT, account_id: '11111111-1111-4111-8111-111111111111', id: 'x', created_at: 'y' };
+    const v = ok(validateStudent(input, CTX));
+    assert.deepEqual(v, { category_id: UUID, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', team_name: null,
+      parent_phone: null });
+    assert.deepEqual(Object.keys(v).sort(), ['category_id', 'date_of_birth', 'first_name', 'last_name', 'parent_phone', 'team_name']);
+    assert.notEqual(v, input as unknown);
+  });
+  test('names of any script; digits, leading signs and invisible characters refused', () => {
+    for (const name of ['محمد', 'Jean-Paul', 'O’Brien', "O'Brien", 'Anne-Marie St. John', 'Zoë', 'A', 'J.']) {
+      assert.equal(ok(validateStudent({ ...GOOD_STUDENT, first_name: name }, CTX)).first_name, name);
+    }
+    for (const v of ['Ali2', '-Ali', "Ali'", '', ' ', 'x'.repeat(61), ...INVISIBLE.map((c) => `Ali${c}Haddad`)]) {
+      bad(validateStudent({ ...GOOD_STUDENT, first_name: v }, CTX), 'first_name', S.firstName);
+    }
+    for (const c of INVISIBLE) bad(validateStudent({ ...GOOD_STUDENT, last_name: `Had${c}dad` }, CTX), 'last_name', S.lastName);
+    bad(validateStudent({ ...GOOD_STUDENT, last_name: 'Haddad3' }, CTX), 'last_name', S.lastName);
+  });
+  test('date_of_birth: missing, invalid and out of range', () => {
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: '' }, CTX), 'date_of_birth', S.dob);
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: '2018-02-30' }, CTX), 'date_of_birth', S.dob);
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: undefined }, CTX), 'date_of_birth', S.dob);
+    const range = 'Check the date of birth: it must be between 1 January 1920 and 1 January 2027.';
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: '1919-12-31' }, CTX), 'date_of_birth', range);
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: '2027-01-02' }, CTX), 'date_of_birth', range);
+    ok(validateStudent({ ...GOOD_STUDENT, date_of_birth: '1920-01-01' }, CTX));
+    ok(validateStudent({ ...GOOD_STUDENT, date_of_birth: '2027-01-01' }, CTX));
+    bad(validateStudent({ ...GOOD_STUDENT, date_of_birth: '2026-12-03' }, { today: '2026-12-02', referenceDate: '2027-01-01' }),
+      'date_of_birth', 'Check the date of birth: it must be between 1 January 1920 and 2 December 2026.');
+  });
+  test('category_id must be a UUID', () => {
+    for (const v of ['abc', UUID.toUpperCase(), '', undefined]) bad(validateStudent({ ...GOOD_STUDENT, category_id: v }, CTX), 'category_id', S.category);
+  });
+  test('team_name and parent_phone are optional', () => {
+    const v = ok(validateStudent({ ...GOOD_STUDENT, team_name: '  Blue   Team ', parent_phone: '03 123 456' }, CTX));
+    assert.equal(v.team_name, 'Blue Team');
+    assert.equal(v.parent_phone, '03123456');
+    const none = ok(validateStudent({ first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', category_id: UUID }, CTX));
+    assert.equal(none.team_name, null);
+    assert.equal(none.parent_phone, null);
+    assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: '   ', parent_phone: null }, CTX)).team_name, null);
+    assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: 'x'.repeat(60) }, CTX)).team_name, 'x'.repeat(60));
+    bad(validateStudent({ ...GOOD_STUDENT, team_name: 'x'.repeat(61) }, CTX), 'team_name', S.team);
+    bad(validateStudent({ ...GOOD_STUDENT, team_name: 'Blue\u202ETeam' }, CTX), 'team_name', S.team);
+    for (const v of ['123', '+961abc', '0312345678901234']) bad(validateStudent({ ...GOOD_STUDENT, parent_phone: v }, CTX), 'parent_phone', S.parentPhone);
+  });
+});
+
+describe('payments (validatePaymentFields)', () => {
+  const today = { today: '2027-01-20' };
+  test('good fields', () => {
+    assert.deepEqual(ok(validatePaymentFields(GOOD_PAYMENT, today)),
+      { method: 'omt', amount_cents: 12050, paid_on: '2027-01-20', reference: 'OMT-1' });
+    assert.equal(ok(validatePaymentFields({ ...GOOD_PAYMENT, reference: '' }, today)).reference, '');
+    assert.equal(ok(validatePaymentFields({ ...GOOD_PAYMENT, reference: 'x'.repeat(100) }, today)).reference.length, 100);
+    assert.equal(ok(validatePaymentFields({ ...GOOD_PAYMENT, amount: '120,5' }, today)).amount_cents, 12050);
+  });
+  test('refusals', () => {
+    for (const v of ['bitcoin', '', undefined]) bad(validatePaymentFields({ ...GOOD_PAYMENT, method: v }, today), 'method', S.method);
+    for (const v of ['0', '-5', '1000000.01', '1,200', 'abc', '']) bad(validatePaymentFields({ ...GOOD_PAYMENT, amount: v }, today), 'amount', S.amount);
+    for (const v of ['2027-01-21', '2025-12-31', '2027-02-30', '']) bad(validatePaymentFields({ ...GOOD_PAYMENT, paid_on: v }, today), 'paid_on', S.paidOn);
+    ok(validatePaymentFields({ ...GOOD_PAYMENT, paid_on: '2026-01-01' }, today));
+    bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: 'x'.repeat(101) }, today), 'reference', S.reference);
+  });
+});
+
+describe('review and account status', () => {
+  test('validateReview', () => {
+    assert.deepEqual(ok(validateReview({ status: 'verified', note: '' })), { status: 'verified', note: null });
+    assert.deepEqual(ok(validateReview({ status: 'rejected', note: '  Wrong   amount ' })), { status: 'rejected', note: 'Wrong amount' });
+    bad(validateReview({ status: 'approved', note: 'x' }), 'status', S.reviewStatus);
+    bad(validateReview({ status: 'rejected', note: '' }), 'note', S.noteRequired);
+    bad(validateReview({ status: 'rejected' }), 'note', S.noteRequired);
+    bad(validateReview({ status: 'verified', note: 'x'.repeat(501) }), 'note', S.noteLong);
+    ok(validateReview({ status: 'verified', note: 'x'.repeat(500) }));
+  });
+  test('validateAccountStatus', () => {
+    assert.equal(ok(validateAccountStatus({ status: 'suspended' })), 'suspended');
+    for (const v of ['pending', 'Approved', undefined]) bad(validateAccountStatus({ status: v }), 'status', S.accountStatus);
+  });
+});
+
+describe('categories (validateCategory)', () => {
+  test('good category, exactly the CategoryPatch keys', () => {
+    const v = ok(validateCategory({ ...GOOD_CATEGORY, code: 'x', id: 'y' }));
+    assert.deepEqual(v, { name: 'Fire Cadet', min_age: 4, max_age: 5, price_cents: null, active: true, sort_order: 10 });
+  });
+  test('name', () => {
+    for (const v of ['F', '', 'x'.repeat(81)]) bad(validateCategory({ ...GOOD_CATEGORY, name: v }), 'name', S.categoryName);
+  });
+  test('ages', () => {
+    assert.equal(ok(validateCategory({ ...GOOD_CATEGORY, min_age: null, max_age: '' })).max_age, null);
+    assert.equal(ok(validateCategory({ ...GOOD_CATEGORY, min_age: '7', max_age: 7 })).min_age, 7);
+    for (const v of [100, -1, 4.5, 'abc', undefined]) bad(validateCategory({ ...GOOD_CATEGORY, min_age: v }), 'min_age', S.ages);
+    bad(validateCategory({ ...GOOD_CATEGORY, max_age: 120 }), 'max_age', S.ages);
+    bad(validateCategory({ ...GOOD_CATEGORY, min_age: 9, max_age: 8 }), 'min_age', S.ageOrder);
+  });
+  test('price', () => {
+    const price = (v: unknown) => ok(validateCategory({ ...GOOD_CATEGORY, price: v })).price_cents;
+    assert.equal(price(''), null);
+    assert.equal(price('50'), 5000);
+    assert.equal(price('50,5'), 5050);
+    assert.equal(price('0'), 0);
+    assert.equal(price('100000'), 10_000_000);
+    for (const v of ['100000.01', '-5', 'abc', '1,000', undefined]) bad(validateCategory({ ...GOOD_CATEGORY, price: v }), 'price', S.price);
+  });
+  test('sort_order and active', () => {
+    assert.equal(ok(validateCategory({ ...GOOD_CATEGORY, sort_order: 999 })).sort_order, 999);
+    assert.equal(ok(validateCategory({ ...GOOD_CATEGORY, sort_order: 0 })).sort_order, 0);
+    for (const v of [1000, -1, 1.5, 'x', undefined]) bad(validateCategory({ ...GOOD_CATEGORY, sort_order: v }), 'sort_order', S.sortOrder);
+    for (const v of ['yes', 1, undefined]) bad(validateCategory({ ...GOOD_CATEGORY, active: v }), 'active', S.invalid);
+  });
+});
+
+describe('settings (validateSettings)', () => {
+  test('good settings, exactly the SettingsPatch keys, also with extra id and updated_at', () => {
+    const input = { ...GOOD_SETTINGS, id: 7, updated_at: '2000-01-01T00:00:00Z', admin_password: 'secret' };
+    const v = ok(validateSettings(input));
+    assert.deepEqual(v, { registration_open: true, closing_date: null, reference_date: '2027-01-01', currency: 'USD',
+      allow_multi_category: true, bank_details: '', omt_details: '', whish_details: '', contact_details: 'WhatsApp +961 3 123 456' });
+    assert.notEqual(v, input as unknown);
+  });
+  test('booleans', () => {
+    bad(validateSettings({ ...GOOD_SETTINGS, registration_open: 'true' }), 'registration_open', S.invalid);
+    bad(validateSettings({ ...GOOD_SETTINGS, allow_multi_category: 1 }), 'allow_multi_category', S.invalid);
+  });
+  test('dates', () => {
+    assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, closing_date: '2027-03-01' })).closing_date, '2027-03-01');
+    assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, closing_date: null })).closing_date, null);
+    for (const v of ['2027-02-30', 'soon', undefined]) bad(validateSettings({ ...GOOD_SETTINGS, closing_date: v }), 'closing_date', S.closingDate);
+    for (const v of ['2019-12-31', '2036-01-01', 'x', '']) bad(validateSettings({ ...GOOD_SETTINGS, reference_date: v }), 'reference_date', S.referenceDate);
+    ok(validateSettings({ ...GOOD_SETTINGS, reference_date: '2020-01-01' }));
+    ok(validateSettings({ ...GOOD_SETTINGS, reference_date: '2035-12-31' }));
+  });
+  test('currency', () => {
+    assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, currency: 'usd' })).currency, 'USD');
+    assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, currency: ' eur ' })).currency, 'EUR');
+    for (const v of ['LBP', '', undefined]) bad(validateSettings({ ...GOOD_SETTINGS, currency: v }), 'currency', S.currency);
+  });
+  test('payment details keep their newlines; at most 1000 characters and 20 lines', () => {
+    const v = ok(validateSettings({ ...GOOD_SETTINGS, bank_details: ' Bank: BLOM \r\n IBAN: LB00 0001 \n', omt_details: 'OMT\nto 03 123 456' }));
+    assert.equal(v.bank_details, 'Bank: BLOM\nIBAN: LB00 0001');
+    assert.equal(v.omt_details, 'OMT\nto 03 123 456');
+    ok(validateSettings({ ...GOOD_SETTINGS, whish_details: 'x'.repeat(1000) }));
+    for (const field of ['bank_details', 'omt_details', 'whish_details']) {
+      bad(validateSettings({ ...GOOD_SETTINGS, [field]: 'x'.repeat(1001) }), field, S.details);
+      bad(validateSettings({ ...GOOD_SETTINGS, [field]: Array.from({ length: 21 }, (_, i) => `line ${i}`).join('\n') }), field, S.details);
+      bad(validateSettings({ ...GOOD_SETTINGS, [field]: 'tab\there' }), field, S.details);
+    }
+  });
+  test('contact_details: 1 to 300 characters', () => {
+    ok(validateSettings({ ...GOOD_SETTINGS, contact_details: 'x'.repeat(300) }));
+    for (const v of ['', '   ', 'x'.repeat(301), undefined]) bad(validateSettings({ ...GOOD_SETTINGS, contact_details: v }), 'contact_details', S.contactDetails);
+  });
+});
+
+describe('organiser password confirmation (validateAdminConfirm)', () => {
+  test('a string of 1 to 200 characters', () => {
+    assert.equal(ok(validateAdminConfirm({ admin_password: ' x ' })), ' x ');
+    for (const v of ['', 'x'.repeat(201), undefined, 12345]) bad(validateAdminConfirm({ admin_password: v }), 'admin_password', S.adminPassword);
+  });
+});

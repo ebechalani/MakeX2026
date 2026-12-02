@@ -1,0 +1,150 @@
+// Money, dates, statement words and WhatsApp texts. Pure and browser-safe: it imports only types.ts.
+import { PAYMENT_METHOD_LABELS } from './types';
+import type { Account, Payment, Statement, WindowState } from './types';
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+  'November', 'December'];
+
+/** `USD 1,200.00`, `-USD 35.50`: the currency code, a plain space (never U+00A0), two decimals. */
+export function formatMoney(cents: number, currency: string): string {
+  const n = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(cents) / 100);
+  return `${cents < 0 ? '-' : ''}${currency} ${n}`;
+}
+
+/** `price to be announced` for a category without a price, else the money. */
+export function priceText(cents: number | null, currency: string): string {
+  return cents === null ? 'price to be announced' : formatMoney(cents, currency);
+}
+
+/** `2027-01-01` → `1 January 2027`, with no Intl and no time zone. Anything else is returned unchanged. */
+export function formatDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return isoDate;
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+/** A timestamp in Beirut time: `2 Dec 2026, 14:05`. An invalid timestamp is returned unchanged. */
+export function formatDateTime(isoTimestamp: string): string {
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return isoTimestamp;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Beirut', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')}`;
+}
+
+export interface StatementWords {
+  total: string;            // value of "Total to pay" (school) / "Total due" (organiser)
+  totalNote: string | null;
+  leftLabel: 'Left to pay' | 'Overpaid';
+  left: string;
+  leftNote: string | null;
+  pendingNote: string | null;
+  leftShort: string;        // for WhatsApp texts
+  paidInFull: boolean;
+}
+
+/** The one place where a statement becomes words (design 3.7). */
+export function statementWords(s: Statement, currency: string): StatementWords {
+  const due = s.due_cents;
+  const n = s.unpriced_students;
+  const bal = s.balance_cents;
+  const pend = s.pending_cents;
+  const money = (c: number) => formatMoney(c, currency);
+  const noPriceYet = due === 0 && n > 0;
+
+  let total = money(due);
+  let leftLabel: StatementWords['leftLabel'] = 'Left to pay';
+  let left = money(bal);
+  let leftNote: string | null = null;
+  if (noPriceYet) {
+    total = 'To be announced';
+    left = '—';
+    leftNote = 'Prices not set yet';
+  } else if (bal < 0) {
+    leftLabel = 'Overpaid';
+    left = money(-bal);
+    leftNote = 'You paid more than the total.';
+  } else if (bal === 0 && due > 0 && n === 0) {
+    left = money(0);
+    leftNote = 'Paid in full';
+  } else if (bal === 0 && due > 0 && n > 0) {
+    left = money(0);
+    leftNote = 'Paid for the categories with a price';
+  }
+
+  let totalNote: string | null = null;
+  if (noPriceYet) totalNote = 'Prices not set yet';
+  else if (due > 0 && n > 0) {
+    totalNote = `Only categories with a price: + ${n} ${n === 1 ? 'registration' : 'registrations'} whose price is not set yet`;
+  }
+
+  let pendingNote: string | null = null;
+  if (pend > 0) {
+    pendingNote = `${money(pend)} is not verified yet.`;
+    if (!noPriceYet) pendingNote += ` When it is verified, you will have ${money(Math.max(bal - pend, 0))} left to pay.`;
+  }
+
+  return {
+    total, totalNote, leftLabel, left, leftNote, pendingNote,
+    leftShort: noPriceYet ? 'to be announced' : money(Math.max(bal, 0)),
+    paidInFull: bal === 0 && due > 0 && n === 0,
+  };
+}
+
+/**
+ * The number for wa.me links (rule of admin/page.tsx, extended for `+`): a leading `+` keeps the digits after it;
+ * digits starting with 961 are kept; otherwise leading zeros are dropped and 961 is put in front. Then one `0`
+ * right after 961 is dropped (`+961 03 123 456` → `9613123456`).
+ */
+export function whatsappDigits(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  let d: string;
+  if (phone.trim().startsWith('+')) d = digits;
+  else if (digits.startsWith('961')) d = digits;
+  else d = `961${digits.replace(/^0+/, '')}`;
+  if (d.startsWith('9610')) d = `961${d.slice(4)}`;
+  return d;
+}
+
+export function whatsappLink(phone: string, text: string): string {
+  return `https://wa.me/${whatsappDigits(phone)}?text=${encodeURIComponent(text)}`;
+}
+
+/** The note of a rejected payment, ending with a full stop unless it already ends with `.`, `!` or `?`. */
+function sentence(note: string | null): string {
+  const t = (note ?? '').trim();
+  return t === '' || /[.!?]$/.test(t) ? t : `${t}.`;
+}
+
+/** WhatsApp message texts (design 3.7). The temporary password is never put in a message or a link. */
+export const WA = {
+  approved(a: Account, origin: string, w: WindowState): string {
+    const start = `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is approved. `
+      + `You can now log in at ${origin}/registration/login with the username ${a.username}`;
+    return w.open ? `${start} and register your students.` : `${start}. Registration of students is closed; please contact us.`;
+  },
+  rejected(a: Account): string {
+    return `Hello ${a.contact_name}, the sign-up of ${a.org_name} for MakeX Lebanon Registration 2027 was not accepted. `
+      + 'Please contact us if you have any question.';
+  },
+  suspended(a: Account): string {
+    return `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. Please contact us.`;
+  },
+  newPassword(a: Account, origin: string): string {
+    return `Hello ${a.contact_name}, MakeX Lebanon set a new temporary password for the Registration 2027 account of `
+      + `${a.org_name} (username ${a.username}). Please log in at ${origin}/registration/login and choose a new password `
+      + 'in the Account tab. I will send the temporary password in the next message.';
+  },
+  paymentVerified(a: Account, p: Payment, currency: string, s: Statement): string {
+    return `Hello ${a.contact_name}, your payment of ${formatMoney(p.amount_cents, currency)} made on ${formatDate(p.paid_on)} `
+      + `(${PAYMENT_METHOD_LABELS[p.method]}) is verified. Left to pay: ${statementWords(s, currency).leftShort}. `
+      + 'Thank you. MakeX Lebanon';
+  },
+  paymentRejected(a: Account, p: Payment, currency: string): string {
+    const note = sentence(p.review_note);
+    return `Hello ${a.contact_name}, your payment of ${formatMoney(p.amount_cents, currency)} made on ${formatDate(p.paid_on)} `
+      + `(${PAYMENT_METHOD_LABELS[p.method]}) could not be verified${note ? `: ${note}` : '.'} Please see the Payments tab. MakeX Lebanon`;
+  },
+};

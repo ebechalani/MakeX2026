@@ -1,0 +1,102 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { getDemoStore, getStore, resetDemoStore } from '@/lib/registration/server/get-store';
+import { memoryStore } from '@/lib/registration/server/memory-store';
+import { DuplicateError, NotSetUpError } from '@/lib/registration/server/store';
+import { storeContract } from './store-contract';
+
+storeContract('memory store', () => memoryStore());
+
+const T0 = new Date('2026-12-02T10:00:00.000Z');
+const HASH = 'scrypt$32768$8$3$c2FsdGVkc2FsdA$a2V5a2V5a2V5a2V5a2V5a2V5';
+const account = (username: string) => ({ username, password_hash: HASH, org_name: 'Demo School', org_type: 'school' as const,
+  contact_name: 'Sam Coach', phone: '+9613123456', email: 'coach@example.org', consent_at: T0.toISOString() });
+
+describe('memory store: parity with the SQL constraints', () => {
+  test('seed: false has no categories and no settings row (NotSetUpError, as with a missing row)', async () => {
+    const store = memoryStore({ seed: false });
+    assert.deepEqual(await store.categories.list(), []);
+    await assert.rejects(store.settings.get(), NotSetUpError);
+  });
+  test('rows that Postgres would refuse are refused', async () => {
+    const store = memoryStore();
+    await assert.rejects(store.accounts.insert(account('Mixed-Case'), T0), /check constraint/);
+    await assert.rejects(store.accounts.insert({ ...account('school1'), password_hash: 'bcrypt$x' }, T0), /check constraint/);
+    await assert.rejects(store.accounts.insert({ ...account('school1'), email: 'A@B.CO' }, T0), /check constraint/);
+    await assert.rejects(store.accounts.insert({ ...account('school1'), phone: '12-34' }, T0), /check constraint/);
+    await assert.rejects(store.accounts.insert({ ...account('school1'), org_name: ' Padded ' }, T0), /check constraint/);
+    const a = await store.accounts.insert(account('school1'), T0);
+    const [cat] = await store.categories.list();
+    const student = { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', team_name: null, parent_phone: null };
+    await assert.rejects(store.students.insert(randomUUID(), student, T0), /foreign key/);
+    await assert.rejects(store.students.insert(a.id, { ...student, category_id: randomUUID() }, T0), /foreign key/);
+    await assert.rejects(store.students.insert(a.id, { ...student, date_of_birth: '1919-12-31' }, T0), /check constraint/);
+    await assert.rejects(store.sessions.insert({ token_hash: 'x', kind: 'admin', account_id: null, expires_at: T0.toISOString() }), /check constraint/);
+    const tokenHash = createHash('sha256').update(randomBytes(8)).digest('hex');
+    await assert.rejects(store.sessions.insert({ token_hash: tokenHash, kind: 'admin', account_id: a.id, expires_at: T0.toISOString() }), /check constraint/);
+    await assert.rejects(store.sessions.insert({ token_hash: tokenHash, kind: 'school', account_id: null, expires_at: T0.toISOString() }), /check constraint/);
+    await assert.rejects(store.attempts.record([{ scope: 'admin' as never, key_hash: tokenHash }]), /check constraint/);
+    const id = randomUUID();
+    const payment = { id, account_id: a.id, method: 'cash' as const, amount_cents: 100, paid_on: '2026-12-01', reference: '',
+      receipt_path: `${a.id}/${id}/${randomUUID()}.jpg`, receipt_type: 'image/jpeg' as const };
+    await assert.rejects(store.payments.insert({ ...payment, receipt_path: '../../etc/passwd' }, T0), /check constraint/);
+    await assert.rejects(store.payments.insert({ ...payment, amount_cents: 0 }, T0), /check constraint/);
+    await assert.rejects(store.payments.insert({ ...payment, paid_on: '2025-12-31' }, T0), /check constraint/);
+    await store.payments.insert(payment, T0);
+    await assert.rejects(store.payments.insert(payment, T0), DuplicateError);
+    await assert.rejects(store.payments.review(id, 'rejected', null, T0), /check constraint/);
+    await assert.rejects(store.payments.review(id, 'rejected', '   ', T0), /check constraint/);
+    const s = await store.settings.get();
+    await assert.rejects(store.settings.update({ ...s, currency: 'LBP' as never }, T0), /check constraint/);
+    await assert.rejects(store.settings.update({ ...s, contact_details: 'x'.repeat(301) }, T0), /check constraint/);
+    await assert.rejects(store.categories.update(cat.id, { name: 'Cadet', min_age: 9, max_age: 8, price_cents: null, active: true, sort_order: 1 }, T0),
+      /check constraint/);
+  });
+  test('reads are copies: changing a returned object changes nothing in the store', async () => {
+    const store = memoryStore();
+    const a = await store.accounts.insert(account('school1'), T0);
+    a.status = 'approved';
+    const list = await store.categories.list();
+    list[0].price_cents = 1;
+    const s = await store.settings.get();
+    s.bank_details = 'changed';
+    assert.equal((await store.accounts.byId(a.id))?.status, 'pending');
+    assert.equal((await store.categories.list())[0].price_cents, null);
+    assert.equal((await store.settings.get()).bank_details, '');
+  });
+});
+
+describe('get-store', () => {
+  const KEYS = ['REGISTRATION_DEMO_STORE', 'VERCEL', 'VERCEL_ENV', 'SUPABASE_SERVICE_ROLE_KEY', 'NEXT_PUBLIC_SUPABASE_URL'] as const;
+  function withEnv(values: Partial<Record<(typeof KEYS)[number], string>>, fn: () => void | Promise<void>) {
+    return async () => {
+      const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+      for (const k of KEYS) delete process.env[k];
+      Object.entries(values).forEach(([k, v]) => { process.env[k] = v; });
+      resetDemoStore();
+      try { await fn(); } finally {
+        for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+        resetDemoStore();
+      }
+    };
+  }
+  test('demo mode: one memory instance on globalThis until resetDemoStore()', withEnv({ REGISTRATION_DEMO_STORE: 'memory' }, async () => {
+    const first = getStore();
+    assert.equal(getStore(), first);
+    assert.equal(getDemoStore(), first);
+    await first.accounts.insert(account('school1'), T0);
+    resetDemoStore();
+    const second = getStore();
+    assert.notEqual(second, first);
+    assert.equal(await second.accounts.byUsername('school1'), null);
+  }));
+  test('demo mode off: getDemoStore() is null and getStore() needs the Supabase environment', withEnv({}, () => {
+    assert.equal(getDemoStore(), null);
+    assert.throws(() => getStore(), NotSetUpError);
+  }));
+  test('demo mode next to a service key throws', withEnv({ REGISTRATION_DEMO_STORE: 'memory', SUPABASE_SERVICE_ROLE_KEY: 'k' }, () => {
+    assert.throws(() => getStore(), /refused/);
+    assert.throws(() => getDemoStore(), /refused/);
+  }));
+});
