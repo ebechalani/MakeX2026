@@ -1,0 +1,322 @@
+'use client';
+
+// The student form of the school (Students tab) and of the organiser (design 5.2). It checks with the shared
+// validator before sending, shows the age rule while the date and the category are chosen, warns about a look-alike
+// student, and shows the server's sentences under their fields. The parent gives it a Modal and a fresh key.
+import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { formatDate, formatMoney } from '@/lib/registration/format';
+import {
+  categoryLabel, checkEligibility, dateFromParts, dateParts, findLookalike, fittingCategories, sortCategories,
+} from '@/lib/registration/logic';
+import type { Account, Category, Settings, Student, StudentInput } from '@/lib/registration/types';
+import { validateStudent } from '@/lib/registration/validate';
+import type { ApiResult } from './request';
+import { Field, Notice, cls } from './ui';
+
+export interface StudentFormProps {
+  mode: 'add' | 'edit';
+  categories: Category[]; settings: Settings; today: string;
+  students: Student[];                    // school: its students; organiser: all students (the form uses those of the chosen school)
+  initial?: Student;                      // edit mode
+  prefill?: Partial<StudentInput>;        // add mode, from "Add to another category"
+  accounts?: Account[];                   // organiser add mode: shows "School or club *" select first
+  organiser?: boolean;                    // true: inactive categories selectable (labelled "(closed to schools)")
+  onSubmit: (input: StudentInput & { account_id?: string }) => Promise<ApiResult<{ student: Student }>>;
+  onSaved: (message: string) => void;     // parent shows the notice and reloads in the background; it does not close the modal
+  onClose: () => void;                    // Cancel, Done, Close and Escape
+}
+
+type FieldName = 'account_id' | 'first_name' | 'last_name' | 'date_of_birth' | 'category_id' | 'team_name' | 'parent_phone';
+type Errors = Partial<Record<FieldName, string>>;
+type StudentField = Exclude<FieldName, 'account_id'>;
+
+const FIELDS: readonly FieldName[] = ['account_id', 'first_name', 'last_name', 'date_of_birth', 'category_id', 'team_name', 'parent_phone'];
+const isField = (f: string | undefined): f is FieldName => f !== undefined && (FIELDS as readonly string[]).includes(f);
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
+  'December'];
+const CHOOSE_ACCOUNT = 'Choose the school or club.';
+const HINT_GOOD = 'text-emerald-300 text-xs mt-1';
+const HINT_BAD = 'text-red-400 text-xs mt-1';
+const SMALL_LABEL = 'block text-white/40 text-xs mb-1';
+
+/** Values that pass validateStudent. They stand in for a wrong field, so that one check finds every wrong field. */
+const VALID: Record<StudentField, string> = {
+  first_name: 'A', last_name: 'B', date_of_birth: '2000-01-01', category_id: '00000000-0000-4000-8000-000000000000',
+  team_name: '', parent_phone: '',
+};
+
+/** Every wrong student field with its sentence (validateStudent itself stops at the first one). */
+function fieldErrors(input: Record<StudentField, string>, ctx: { today: string; referenceDate: string }): Errors {
+  const body: Record<string, string> = { ...input };
+  const out: Errors = {};
+  for (let i = 0; i < FIELDS.length; i++) {
+    const c = validateStudent(body, ctx);
+    if (c.ok || !isField(c.field) || c.field === 'account_id' || out[c.field] !== undefined) break;
+    out[c.field] = c.error;
+    body[c.field] = VALID[c.field];
+  }
+  return out;
+}
+
+/** The control that a field's error belongs to (the date of birth is three inputs). */
+function focusField(f: FieldName): void {
+  document.getElementById(f === 'date_of_birth' ? 'dob_day' : f)?.focus();
+}
+
+export default function StudentForm(props: StudentFormProps) {
+  const { mode, categories, settings, today, students, initial, prefill, accounts, organiser = false, onSubmit, onSaved, onClose } = props;
+  const pickAccount = mode === 'add' && accounts !== undefined;
+  const start = initial ?? prefill;
+  const startDob = dateParts(start?.date_of_birth ?? '');
+  const ref = settings.reference_date;
+
+  const [accountId, setAccountId] = useState('');
+  const [firstName, setFirstName] = useState(start?.first_name ?? '');
+  const [lastName, setLastName] = useState(start?.last_name ?? '');
+  const [day, setDay] = useState(startDob.day);
+  const [month, setMonth] = useState(startDob.month);
+  const [year, setYear] = useState(startDob.year);
+  const [categoryId, setCategoryId] = useState(initial?.category_id ?? prefill?.category_id ?? '');
+  const [team, setTeam] = useState(initial?.team_name ?? prefill?.team_name ?? '');
+  const [parentPhone, setParentPhone] = useState(initial?.parent_phone ?? prefill?.parent_phone ?? '');
+  const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [lookalike, setLookalike] = useState<Student | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [added, setAdded] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const firstRef = useRef<HTMLInputElement>(null);
+
+  // Active categories, plus the student's current one; all of them for the organiser.
+  const offered = useMemo(
+    () => sortCategories(categories.filter((c) => organiser || c.active || c.id === initial?.category_id)),
+    [categories, organiser, initial?.category_id],
+  );
+  const sortedAccounts = useMemo(
+    () => [...(accounts ?? [])].sort((a, b) => a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' })),
+    [accounts],
+  );
+  // The students of the school this form is about (the organiser's list holds every school).
+  const ownerId = pickAccount ? accountId : initial?.account_id;
+  const own = useMemo(
+    () => (ownerId ? students.filter((s) => s.account_id === ownerId) : pickAccount ? [] : students),
+    [ownerId, pickAccount, students],
+  );
+  const teams = useMemo(() => {
+    const names = new Set<string>();
+    for (const s of own) if (s.category_id === categoryId && s.team_name) names.add(s.team_name);
+    return [...names].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  }, [own, categoryId]);
+
+  const currency = settings.currency;
+  const optionText = (c: Category) => {
+    const price = c.price_cents === null ? 'price to be announced' : `${formatMoney(c.price_cents, currency)} per student`;
+    return `${categoryLabel(c)} · ${price}${organiser && !c.active ? ' (closed to schools)' : ''}`;
+  };
+
+  // The age rule, live, once a valid date of birth and a category are chosen.
+  const dob = dateFromParts(day, month, year);
+  const maxDob = today < ref ? today : ref;
+  const category = offered.find((c) => c.id === categoryId) ?? null;
+  let live: { ok: boolean; text: string } | null = null;
+  if (dob !== null && dob >= '1920-01-01' && dob <= maxDob && category) {
+    const e = checkEligibility({ first_name: firstName, last_name: lastName, date_of_birth: dob }, category, ref);
+    if (e.ok) {
+      live = { ok: true, text: `Born ${formatDate(dob)}: ${e.age} ${e.age === 1 ? 'year' : 'years'} old on ${formatDate(ref)}. Fits ${categoryLabel(category)}.` };
+    } else {
+      const labels = fittingCategories(dob, offered, ref).map(categoryLabel);
+      live = { ok: false, text: `${e.error}${labels.length > 0 ? ` Categories for this age: ${labels.join(', ')}.` : ' No category fits this age.'}` };
+    }
+  }
+
+  /** A change of the given fields hides their errors and any look-alike warning (it was about the old values). */
+  function edited(...names: FieldName[]) {
+    setLookalike(null);
+    if (names.some((n) => errors[n] !== undefined)) {
+      setErrors((old) => {
+        const next: Errors = { ...old };
+        for (const n of names) delete next[n];
+        return next;
+      });
+    }
+  }
+
+  async function submit(e?: FormEvent, confirmed = false) {
+    e?.preventDefault();
+    if (busy) return;
+    setFormError(null);
+    setSuccess(null);
+    const ctx = { today, referenceDate: ref };
+    const raw: Record<StudentField, string> = {
+      first_name: firstName, last_name: lastName, date_of_birth: dob ?? '', category_id: categoryId, team_name: team,
+      parent_phone: parentPhone,
+    };
+    const found = fieldErrors(raw, ctx);
+    if (pickAccount && !sortedAccounts.some((a) => a.id === accountId)) found.account_id = CHOOSE_ACCOUNT;
+    const firstWrong = FIELDS.find((f) => found[f] !== undefined);
+    if (firstWrong) {
+      setErrors(found);
+      setLookalike(null);
+      focusField(firstWrong);
+      return;
+    }
+    const checked = validateStudent(raw, ctx);
+    if (!checked.ok) return; // not reached: fieldErrors found nothing
+    const v = checked.value;
+    if (mode === 'add' && !confirmed) {
+      const look = findLookalike(v, own);
+      if (look) {
+        setErrors({});
+        setLookalike(look);
+        return;
+      }
+    }
+    setLookalike(null);
+    setErrors({});
+    setBusy(true);
+    const input: StudentInput = {
+      first_name: v.first_name, last_name: v.last_name, date_of_birth: v.date_of_birth, category_id: v.category_id,
+      team_name: v.team_name ?? '', parent_phone: v.parent_phone ?? '',
+    };
+    const r = await onSubmit(pickAccount ? { ...input, account_id: accountId } : input);
+    setBusy(false);
+    if (!r.ok) {
+      if (isField(r.field)) {
+        const next: Errors = {};
+        next[r.field] = r.error;
+        setErrors(next);
+        focusField(r.field);
+      } else {
+        setFormError(r.error);
+      }
+      return;
+    }
+    if (mode === 'edit') {
+      onSaved('Student updated.');
+      onClose();
+      return;
+    }
+    onSaved('Student added.');
+    const c = categories.find((x) => x.id === v.category_id);
+    setSuccess(`${v.first_name} ${v.last_name} added to ${c ? categoryLabel(c) : 'the category'}. Add the next student or press Done.`);
+    setAdded((n) => n + 1);
+    setFirstName('');
+    setLastName('');
+    setDay('');
+    setMonth('');
+    setYear('');
+    setTeam('');
+    setParentPhone('');
+    // The success line sits at the top of the form: show it, and put the cursor in First name for the next student.
+    formRef.current?.closest('[role="dialog"]')?.scrollTo({ top: 0 });
+    firstRef.current?.focus({ preventScroll: true });
+  }
+
+  const lookLabel = (s: Student) => {
+    const c = categories.find((x) => x.id === s.category_id);
+    return c ? categoryLabel(c) : 'another category';
+  };
+
+  return (
+    <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
+      {success && <Notice tone="success">{success}</Notice>}
+
+      {pickAccount && (
+        <Field label="School or club *" htmlFor="account_id" error={errors.account_id}>
+          <select id="account_id" autoFocus value={accountId} aria-invalid={errors.account_id !== undefined}
+            onChange={(e) => { setAccountId(e.target.value); edited('account_id'); }} className={cls.select}>
+            <option value="">Select…</option>
+            {sortedAccounts.map((a) => <option key={a.id} value={a.id}>{a.org_name}</option>)}
+          </select>
+        </Field>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="First name *" htmlFor="first_name" error={errors.first_name}>
+          <input ref={firstRef} id="first_name" type="text" autoFocus={!pickAccount && !prefill} autoComplete="off"
+            autoCapitalize="words" autoCorrect="off" spellCheck={false} value={firstName} aria-invalid={errors.first_name !== undefined}
+            onChange={(e) => { setFirstName(e.target.value); edited('first_name'); }} className={cls.input} />
+        </Field>
+        <Field label="Last name *" htmlFor="last_name" error={errors.last_name}>
+          <input id="last_name" type="text" autoComplete="off" autoCapitalize="words" autoCorrect="off" spellCheck={false}
+            value={lastName} aria-invalid={errors.last_name !== undefined}
+            onChange={(e) => { setLastName(e.target.value); edited('last_name'); }} className={cls.input} />
+        </Field>
+      </div>
+
+      <fieldset className="min-w-0">
+        <legend className={cls.label}>Date of birth *</legend>
+        <div className="grid grid-cols-[4.5rem_1fr_6rem] gap-2">
+          <div>
+            <label htmlFor="dob_day" className={SMALL_LABEL}>Day</label>
+            <input id="dob_day" type="text" inputMode="numeric" maxLength={2} placeholder="DD" autoComplete="off" value={day}
+              aria-invalid={errors.date_of_birth !== undefined}
+              onChange={(e) => { setDay(e.target.value); edited('date_of_birth'); }} className={cls.input} />
+          </div>
+          <div>
+            <label htmlFor="dob_month" className={SMALL_LABEL}>Month</label>
+            <select id="dob_month" value={month} aria-invalid={errors.date_of_birth !== undefined}
+              onChange={(e) => { setMonth(e.target.value); edited('date_of_birth'); }} className={cls.select}>
+              <option value="">Month…</option>
+              {MONTHS.map((name, i) => <option key={name} value={String(i + 1)}>{name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="dob_year" className={SMALL_LABEL}>Year</label>
+            <input id="dob_year" type="text" inputMode="numeric" maxLength={4} placeholder="YYYY" autoComplete="off" value={year}
+              aria-invalid={errors.date_of_birth !== undefined}
+              onChange={(e) => { setYear(e.target.value); edited('date_of_birth'); }} className={cls.input} />
+          </div>
+        </div>
+        {errors.date_of_birth && <p id="date_of_birth-error" role="alert" className={cls.fieldError}>{errors.date_of_birth}</p>}
+      </fieldset>
+
+      <Field label="Category *" htmlFor="category_id" error={errors.category_id}
+        hint={settings.allow_multi_category ? undefined : 'A student can be registered in one category only.'}>
+        <select id="category_id" autoFocus={!pickAccount && prefill !== undefined} value={categoryId}
+          aria-invalid={errors.category_id !== undefined}
+          onChange={(e) => { setCategoryId(e.target.value); edited('category_id', 'date_of_birth'); }} className={cls.select}>
+          <option value="">Select…</option>
+          {offered.map((c) => <option key={c.id} value={c.id}>{optionText(c)}</option>)}
+        </select>
+        {live && <p role="status" className={live.ok ? HINT_GOOD : HINT_BAD}>{live.text}</p>}
+      </Field>
+
+      <Field label="Team name" htmlFor="team_name" hint="Optional. Students with the same team name are grouped in one team."
+        error={errors.team_name}>
+        <input id="team_name" type="text" list="team-names" autoComplete="off" value={team} aria-invalid={errors.team_name !== undefined}
+          onChange={(e) => { setTeam(e.target.value); edited('team_name'); }} className={cls.input} />
+        <datalist id="team-names">
+          {teams.map((t) => <option key={t} value={t} />)}
+        </datalist>
+      </Field>
+
+      <Field label="Parent or guardian phone" htmlFor="parent_phone" hint="Optional. Example: +961 3 123 456."
+        error={errors.parent_phone}>
+        <input id="parent_phone" type="tel" autoComplete="off" value={parentPhone} aria-invalid={errors.parent_phone !== undefined}
+          onChange={(e) => { setParentPhone(e.target.value); edited('parent_phone'); }} className={cls.input} />
+      </Field>
+
+      {formError && <Notice tone="error">{formError}</Notice>}
+
+      {lookalike && (
+        <Notice tone="warning">
+          <p>{`Already registered with the same date of birth: ${lookalike.first_name} ${lookalike.last_name} (${lookLabel(lookalike)}). Add anyway?`}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => void submit(undefined, true)} className={cls.btnApprove}>Add anyway</button>
+            <button type="button" onClick={() => setLookalike(null)} className={cls.btnRow}>Cancel</button>
+          </div>
+        </Notice>
+      )}
+
+      <div className="flex flex-wrap justify-end gap-2 pt-1">
+        <button type="button" onClick={onClose} className={cls.btnSecondary}>{mode === 'add' && added > 0 ? 'Done' : 'Cancel'}</button>
+        <button type="submit" disabled={busy} className={cls.btnPrimary}>
+          {busy ? 'Saving…' : mode === 'edit' ? 'Save changes' : 'Add student'}
+        </button>
+      </div>
+    </form>
+  );
+}
