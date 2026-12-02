@@ -38,6 +38,11 @@ describe('money and dates', () => {
     assert.equal(formatDateTime('2026-12-02T12:05:00+00:00'), '2 Dec 2026, 14:05');
     assert.equal(formatDateTime('2026-12-02T22:30:00.000Z'), '3 Dec 2026, 00:30');
   });
+  test('formatDateTime: the same three-letter months whatever the ICU data of the browser (en-GB writes "Sept")', () => {
+    assert.equal(formatDateTime('2026-09-02T12:05:00Z'), '2 Sep 2026, 15:05');
+    const months = Array.from({ length: 12 }, (_, m) => formatDateTime(new Date(Date.UTC(2026, m, 15, 9)).toISOString()).split(' ')[1]);
+    assert.deepEqual(months, ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+  });
 });
 
 describe('statementWords: one case per row of 3.7', () => {
@@ -83,6 +88,10 @@ describe('statementWords: one case per row of 3.7', () => {
     assert.equal(w.leftNote, null);
     assert.equal(w.pendingNote, 'USD 50.00 is not verified yet. When it is verified, you will have USD 30.00 left to pay.');
     assert.equal(w.leftShort, 'USD 80.00');
+  });
+  test('more waiting than left to pay: "you will have USD 0.00 left to pay", never a negative amount', () => {
+    const w = statementWords(st({ due_cents: 5000, pending_cents: 9000, balance_cents: 5000 }), 'USD');
+    assert.equal(w.pendingNote, 'USD 90.00 is not verified yet. When it is verified, you will have USD 0.00 left to pay.');
   });
 });
 

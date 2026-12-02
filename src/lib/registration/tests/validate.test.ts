@@ -336,8 +336,14 @@ describe('settings (validateSettings)', () => {
     for (const field of ['bank_details', 'omt_details', 'whish_details']) {
       bad(validateSettings({ ...GOOD_SETTINGS, [field]: 'x'.repeat(1001) }), field, S.details);
       bad(validateSettings({ ...GOOD_SETTINGS, [field]: Array.from({ length: 21 }, (_, i) => `line ${i}`).join('\n') }), field, S.details);
-      bad(validateSettings({ ...GOOD_SETTINGS, [field]: 'tab\there' }), field, S.details);
+      bad(validateSettings({ ...GOOD_SETTINGS, [field]: 'bell\u0007here' }), field, S.details);
     }
+  });
+  test('a tab pasted into the details (from a bank statement or a spreadsheet) becomes a space', () => {
+    const v = ok(validateSettings({ ...GOOD_SETTINGS, bank_details: 'IBAN\tLB00 0000\n\tBIC:\tBLOMLBBX\t', contact_details: 'WhatsApp\t03 123 456' }));
+    assert.equal(v.bank_details, 'IBAN LB00 0000\nBIC: BLOMLBBX');
+    assert.equal(v.contact_details, 'WhatsApp 03 123 456');
+    assert.equal(cleanMultiline('a\tb'), 'a b');
   });
   test('contact_details: 1 to 300 characters', () => {
     ok(validateSettings({ ...GOOD_SETTINGS, contact_details: 'x'.repeat(300) }));
