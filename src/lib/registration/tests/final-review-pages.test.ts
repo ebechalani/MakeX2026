@@ -225,7 +225,7 @@ describe('phone and first-use review: the smaller findings', () => {
       assert.match(src, /behavior: scrollBehavior\(\)/, file);
     }
     for (const c of [cls.input, cls.select, cls.textarea]) assert.match(c, /focus-visible:ring-2 focus-visible:ring-blue-400/);
-    assert.match(cls.tabUnderline, /^px-2 sm:px-4 /);
+    assert.match(cls.tabUnderline, /^px-1 sm:px-4 py-2\.5 text-\[13px\] sm:text-sm /); // the four tabs, "Fees & payments" too, fit at 360 px
   });
 
   test('finding 11: each screen has its own title in front of the section name', () => {
@@ -263,7 +263,7 @@ describe('finding 6: every table is a named region that says when it scrolls sid
     assert.equal(SCROLL_HINT, 'Scroll sideways to see all columns.');
   });
 
-  test('each of the ten tables sits in a frame with role region and the name of the table', () => {
+  test('each of the eleven tables sits in a frame with role region and the name of the table', () => {
     const cats = categories({ 'fire-fighter-8-9': 5000 });
     const students = [student(1, 1, 'fire-fighter-8-9'), student(2, 1, 'fire-fighter-8-9'), student(3, 1, 'drone')];
     const payments = [payment(1, 1), payment(2, 1, { status: 'verified', reviewed_at: '2026-11-21T09:00:00.000Z' })];
@@ -275,9 +275,9 @@ describe('finding 6: every table is a named region that says when it scrolls sid
       [render(h(AdminStudentsTab, { ...adminProps, data: admin })), ['Students']],
       [render(h(CategoriesTab, { ...adminProps, data: admin })), ['Categories']],
       [render(h(SummaryTab, { data: admin })), ['Summary by category', 'Summary by school or club']],
-      [render(h(OverviewTab, { data: school, onAddFirst: noop, onShowPayments: noop })), ['Total by category']],
+      [render(h(OverviewTab, { data: school, onAddFirst: noop, onShowPayments: noop })), ['Students by category']],
       [render(h(StudentsTab, { data: school, reload: async () => null, notify: noop, startAdding: false })), ['Students in Fire Fighter 8–9', 'Students in Drone (all ages)']],
-      [render(h(SchoolPaymentsTab, { data: school, reload: async () => null, notify: noop })), ['Your payments']],
+      [render(h(SchoolPaymentsTab, { data: school, reload: async () => null, notify: noop })), ['Fees by category', 'Your payments']],
     ];
     for (const [html, labels] of pages) {
       const frames = [...html.matchAll(/<div class="([^"]*)" role="region" aria-label="([^"]*)"><table/g)];
@@ -290,7 +290,7 @@ describe('finding 6: every table is a named region that says when it scrolls sid
       }
     }
     for (const file of ['admin/AccountsTab', 'admin/CategoriesTab', 'admin/PaymentsTab', 'admin/StudentsTab', 'admin/SummaryTab',
-      'dashboard/OverviewTab', 'dashboard/PaymentsTab', 'dashboard/StudentsTab']) {
+      'dashboard/FeesSummary', 'dashboard/OverviewTab', 'dashboard/PaymentsTab', 'dashboard/StudentsTab']) {
       assert.equal(source(`src/app/registration/${file}.tsx`).includes('cls.tableWrap'), false, `${file} uses TableFrame`);
     }
   });
@@ -303,10 +303,10 @@ describe('finding 6: every table is a named region that says when it scrolls sid
     assert.match(frame, /new ResizeObserver\(check\)/);
   });
 
-  test('school Overview on a phone: the category with "3 × USD 50.00" under it, and its amount; the two other columns from sm up', () => {
+  test('school Fees & payments on a phone: the category with "3 × USD 50.00" under it, and its amount; the two other columns from sm up', () => {
     const cats = categories({ 'fire-fighter-8-9': 5000 });
     const students = [student(1, 1, 'fire-fighter-8-9'), student(2, 1, 'fire-fighter-8-9'), student(3, 1, 'fire-fighter-8-9'), student(4, 1, 'drone')];
-    const html = render(h(OverviewTab, { data: schoolDashboard({ cats, students }), onAddFirst: noop, onShowPayments: noop }));
+    const html = render(h(SchoolPaymentsTab, { data: schoolDashboard({ cats, students }), reload: async () => null, notify: noop }));
     assert.match(html, /<th class="hidden sm:table-cell [^"]*">Registrations<\/th><th class="hidden sm:table-cell [^"]*">Price per student<\/th><th class="text-right[^"]*">Amount<\/th>/);
     const phoneLines = [...html.matchAll(/<div class="mt-0\.5 text-xs font-normal text-white\/60 sm:hidden">([^<]*)<\/div>/g)].map((m) => m[1]);
     assert.deepEqual(phoneLines, ['3 × USD 50.00', '1 registration, price to be announced', '4 registrations']);

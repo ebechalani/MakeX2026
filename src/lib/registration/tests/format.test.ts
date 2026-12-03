@@ -1,6 +1,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDate, formatDateTime, formatMoney, formatPhone, priceText, statementWords, WA, whatsappDigits, whatsappLink } from '@/lib/registration/format';
+import {
+  formatDate, formatDateTime, formatMoney, formatPhone, priceText, quotedNote, statementWords, WA, whatsappDigits, whatsappLink,
+} from '@/lib/registration/format';
 import type { Account, Payment, Statement, WindowState } from '@/lib/registration/types';
 
 function st(p: Partial<Statement>): Statement {
@@ -146,9 +148,20 @@ describe('WhatsApp', () => {
   test('paymentRejected adds a full stop only when needed', () => {
     const rejected = (note: string) => WA.paymentRejected(ACCOUNT, { ...PAYMENT, status: 'rejected', review_note: note }, 'USD');
     assert.equal(rejected('Wrong amount'), 'Hello Sam Coach, your payment of USD 120.50 made on 1 December 2026 (Whish Money) could '
-      + 'not be verified: Wrong amount. Please see the Payments tab. MakeX Lebanon');
+      + 'not be verified: Wrong amount. Please see the Fees & payments tab. MakeX Lebanon');
     assert.ok(rejected('Wrong amount!').includes('could not be verified: Wrong amount! Please see'));
     assert.ok(rejected('Is it ours?').includes(': Is it ours? Please'));
     assert.ok(rejected('Sent twice.').includes(': Sent twice. Please'));
+  });
+});
+
+describe('quotedNote: a rejected note in quotes at the end of a sentence of a school screen', () => {
+  test('the full stop after the quote only when the note does not end with ".", "!" or "?"', () => {
+    assert.equal(quotedNote('Blurred photo'), '"Blurred photo".');
+    assert.equal(quotedNote('  Blurred photo  '), '"Blurred photo".');
+    assert.equal(quotedNote('The amount does not match. Please send the bank receipt.'), '"The amount does not match. Please send the bank receipt."');
+    assert.equal(quotedNote('Wrong amount!'), '"Wrong amount!"');
+    assert.equal(quotedNote('Is it ours?'), '"Is it ours?"');
+    assert.equal(quotedNote('Sent twice.  '), '"Sent twice."');
   });
 });

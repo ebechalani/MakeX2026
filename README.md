@@ -61,7 +61,7 @@ Push to GitHub and connect to Vercel. Add environment variables in Vercel dashbo
 ### Verifying payments
 
 - The **Payments** tab lists the **Payments to verify**, oldest first, each with its receipt. Compare the receipt with the bank, OMT or Whish statement, then **Verify payment**, or **Reject payment** with a note that tells the school what to send; the school sees the result and the note at once.
-- Only verified payments count. A school sees `Total to pay`, `Paid (verified)`, `Not verified yet` and `Left to pay` (or `Overpaid`); the Summary tab shows `Total due`, `Verified`, `Not verified yet` and `Still to receive` for each school.
+- Only verified payments count. On its Fees & payments tab, a school sees `Total to pay`, `Paid (verified)`, `Not verified yet` and `Left to pay` (or `Overpaid`); the Summary tab shows `Total due`, `Verified`, `Not verified yet` and `Still to receive` for each school.
 - A category without a price shows "price to be announced" and is not counted in any total until you set its price.
 
 ### Correcting a school's details

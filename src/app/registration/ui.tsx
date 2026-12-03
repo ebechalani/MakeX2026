@@ -53,7 +53,9 @@ export const cls = {
   modalPanel: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
   modalPanelWide: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-3xl overflow-y-auto overscroll-contain scroll-pb-24 rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
   tabsUnderline: 'flex gap-1 border-b border-white/10 overflow-x-auto',
-  tabUnderline: 'px-2 sm:px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
+  // The four school tabs fit a 360 px phone (328 px inside the page): with "Fees & payments" they measure 320 px in Inter
+  // at 13 px with px-1, and 373 px at 14 px with px-2, which hid part of the Account tab even at 390 px.
+  tabUnderline: 'px-1 sm:px-4 py-2.5 text-[13px] sm:text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
   tabUnderlineOn: 'border-blue-500 text-white', tabUnderlineOff: 'border-transparent text-white/50 hover:text-white/80',
   tabsPills: 'flex flex-wrap gap-1.5 bg-white/5 border border-white/10 rounded-xl p-1',
   tabPill: 'px-4 py-2 rounded-lg font-semibold text-sm transition-colors',
@@ -139,17 +141,22 @@ export function Field({ label, htmlFor, hint, error, children }: {
   );
 }
 
-/** One figure of a stat grid. The note may hold two sentences, one per line. */
-export function Stat({ label, value, note, tone = 'default' }: {
-  label: string; value: string; note?: string; tone?: 'default' | 'good' | 'wait' | 'due';
+/** One figure of a stat grid. The note may hold two sentences, one per line. `className`: its place in the grid. */
+export function Stat({ label, value, note, tone = 'default', className }: {
+  label: string; value: string; note?: string; tone?: 'default' | 'good' | 'wait' | 'due'; className?: string;
 }) {
   return (
-    <div className={cls.stat}>
+    <div className={className ? `${cls.stat} ${className}` : cls.stat}>
       <div className={cls.statLabel}>{label}</div>
       <div className={STAT_VALUE[tone]}>{value}</div>
       {note && <div className="mt-1 text-xs text-white/50 whitespace-pre-line">{note}</div>}
     </div>
   );
+}
+
+/** The id that Tabs gives the tab `id` of the tabs called `name` (a page that moves the focus to a tab uses it too). */
+export function tabId(name: string, id: string): string {
+  return `${name}-tab-${id}`;
 }
 
 /**
@@ -170,7 +177,7 @@ export function Tabs<T extends string>({ name, label, tabs, active, onChange, va
     if (to < 0) return;
     e.preventDefault();
     onChange(tabs[to].id);
-    document.getElementById(`${name}-tab-${tabs[to].id}`)?.focus();
+    document.getElementById(tabId(name, tabs[to].id))?.focus();
   };
   return (
     <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className={pills ? cls.tabsPills : cls.tabsUnderline}>
@@ -180,7 +187,7 @@ export function Tabs<T extends string>({ name, label, tabs, active, onChange, va
           ? `${cls.tabPill} ${on ? cls.tabPillOn : cls.tabPillOff}`
           : `${cls.tabUnderline} ${on ? cls.tabUnderlineOn : cls.tabUnderlineOff}`;
         return (
-          <button key={t.id} id={`${name}-tab-${t.id}`} type="button" role="tab" aria-selected={on}
+          <button key={t.id} id={tabId(name, t.id)} type="button" role="tab" aria-selected={on}
             aria-controls={on ? `${name}-panel` : undefined} tabIndex={on ? 0 : -1} onClick={() => onChange(t.id)} className={look}>
             {t.label}
             {t.count !== undefined && t.count > 0 && <span className={cls.count}>{t.count}</span>}
@@ -193,7 +200,7 @@ export function Tabs<T extends string>({ name, label, tabs, active, onChange, va
 
 /** The content of the active tab of the Tabs with the same `name`. */
 export function TabPanel({ name, active, className, children }: { name: string; active: string; className?: string; children: ReactNode }) {
-  return <div role="tabpanel" id={`${name}-panel`} aria-labelledby={`${name}-tab-${active}`} className={className}>{children}</div>;
+  return <div role="tabpanel" id={`${name}-panel`} aria-labelledby={tabId(name, active)} className={className}>{children}</div>;
 }
 
 export function PageHeader({ title, subtitle, right }: { title: string; subtitle: string; right?: ReactNode }) {
@@ -239,12 +246,18 @@ export function WhatsAppButton({ phone, text, small = false }: { phone: string; 
   );
 }
 
-/** The birth dates and the price of every active category, closed until asked for. */
-export function CategoryGuide({ categories, referenceDate, currency }: { categories: Category[]; referenceDate: string; currency: string }) {
+/**
+ * The birth dates and the price of every active category, closed until asked for. With prices={false}, the birth dates
+ * only: an approved school finds its fees and the price of each category on its Fees & payments tab (the organiser asked
+ * to keep the price there).
+ */
+export function CategoryGuide({ categories, referenceDate, currency, prices = true }: {
+  categories: Category[]; referenceDate: string; currency: string; prices?: boolean;
+}) {
   const lines = sortCategories(categories.filter((c) => c.active)).map((c) => ({
     id: c.id,
-    text: `${categoryLabel(c)} · ${birthRangeText(c.min_age, c.max_age, referenceDate)} · ${
-      c.price_cents === null ? 'price to be announced' : `${formatMoney(c.price_cents, currency)} per student`}`,
+    text: `${categoryLabel(c)} · ${birthRangeText(c.min_age, c.max_age, referenceDate)}${!prices ? ''
+      : ` · ${c.price_cents === null ? 'price to be announced' : `${formatMoney(c.price_cents, currency)} per student`}`}`,
   }));
   return (
     <details className="bg-white/5 border border-white/10 rounded-2xl px-4 py-3 text-sm">

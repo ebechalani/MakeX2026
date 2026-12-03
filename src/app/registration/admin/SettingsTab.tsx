@@ -30,7 +30,7 @@ const VALID: Form = {
   contact_details: 'WhatsApp', registration_open: true, closing_date: '', reference_date: '2027-01-01', currency: 'USD',
   allow_multi_category: true, bank_details: '', omt_details: '', whish_details: '',
 };
-const PAYMENT_HINT = 'Shown to approved schools on their Payments tab.';
+const PAYMENT_HINT = 'Shown to approved schools on their Fees & payments tab.';
 
 const formOf = (s: Settings): Form => ({
   contact_details: s.contact_details, registration_open: s.registration_open, closing_date: s.closing_date ?? '',

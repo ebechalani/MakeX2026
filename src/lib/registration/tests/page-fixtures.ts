@@ -111,5 +111,30 @@ export function statOf(html: string, label: string): { value: string; note: stri
   return m ? { value: textOf(m[1]), note: m[2] === undefined ? null : textOf(m[2]) } : null;
 }
 
+/** The class of the card of the stat with this label (its place in the grid). */
+export function statClass(html: string, label: string): string | null {
+  const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = new RegExp(`<div class="([^"]*)"><div class="[^"]*">${esc}</div>`).exec(html);
+  return m ? m[1] : null;
+}
+
+/** The text of each cell of each row of the first tbody or tfoot. */
+export function cells(html: string, part: 'tbody' | 'tfoot'): string[][] {
+  const rows = new RegExp(`<${part}[^>]*>(.*?)</${part}>`).exec(html)?.[1] ?? '';
+  return [...rows.matchAll(/<tr[^>]*>(.*?)<\/tr>/g)].map((r) => [...r[1].matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((c) => textOf(c[1])));
+}
+
+/**
+ * The sentences of a page as it is seen from sm up: the copies made for a phone (the payment cards, the lines under a
+ * table's first column) are left out. Each text between tags is cut after its full stops; a sentence ends with a full stop
+ * and has three words or more.
+ */
+export function sentencesOf(html: string): string[] {
+  const wide = html.replace(/<ul class="[^"]*\bsm:hidden\b[^"]*">[\s\S]*?<\/ul>/g, ' ')
+    .replace(/<div class="[^"]*\bsm:hidden\b[^"]*">[^<]*<\/div>/g, ' ').replace(/<!-- -->/g, '');
+  return [...wide.matchAll(/>([^<>]+)</g)].flatMap((m) => textOf(m[1]).split(/(?<=\.) /))
+    .filter((s) => s.endsWith('.') && s.split(' ').length >= 3);
+}
+
 export const noop = () => {};
 export const resolved = async () => null;

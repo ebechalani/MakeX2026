@@ -2,12 +2,13 @@
 
 // The school's dashboard (design 5.3.4): the status screen until the account is approved, then the four tabs.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { formatDate } from '@/lib/registration/format';
 import type { SchoolDashboard, WindowState } from '@/lib/registration/types';
 import { api } from '../request';
-import { Notice, PageHeader, TabPanel, Tabs, cls, onShownAgain, scrollBehavior } from '../ui';
+import { Notice, PageHeader, TabPanel, Tabs, cls, onShownAgain, scrollBehavior, tabId } from '../ui';
 import AccountTab from './AccountTab';
 import OverviewTab from './OverviewTab';
 import PaymentsTab from './PaymentsTab';
@@ -17,7 +18,7 @@ import StudentsTab from './StudentsTab';
 type Tab = 'overview' | 'students' | 'payments' | 'account';
 const LOGOUT_FAILED = 'You are still logged in: the log-out did not reach the server. Check your connection and try again.';
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'overview', label: 'Overview' }, { id: 'students', label: 'Students' }, { id: 'payments', label: 'Payments' },
+  { id: 'overview', label: 'Overview' }, { id: 'students', label: 'Students' }, { id: 'payments', label: 'Fees & payments' },
   { id: 'account', label: 'Account' },
 ];
 
@@ -44,6 +45,7 @@ export default function DashboardPage() {
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const loadedOnce = useRef(false);
   const noticeRef = useRef<HTMLDivElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null); // the tab list, with the notice region under it
 
   // GET the dashboard. A 401 before any data means "not logged in"; after, the session ended (7 days, a reset by
   // the organiser, a password change on another device). Resolves to the dashboard, or to null when it was not loaded.
@@ -141,6 +143,16 @@ export default function DashboardPage() {
     setNotice(null);
     setStartAdding(false);
   };
+  // The Overview's two "Open Fees & payments" buttons go away with the Overview. The new tab opens with its tab bar at
+  // the top of the screen (from the closing card, low on a phone page, the page stayed scrolled below Your fees: browser
+  // look at 390) and the keyboard focus on the Fees & payments tab, so that keyboard and screen-reader users are not
+  // left on a button that is gone. flushSync puts the new tab on the page before the scroll. changeTab empties the
+  // notice, so the notice's own scroll (above) does not run; it runs again for the next notice, as before.
+  const showPayments = () => {
+    flushSync(() => changeTab('payments'));
+    tabBarRef.current?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+    document.getElementById(tabId('school', 'payments'))?.focus({ preventScroll: true });
+  };
 
   return (
     <main className={cls.page}>
@@ -159,7 +171,7 @@ export default function DashboardPage() {
           {logoutError && <Notice tone="error">{logoutError}</Notice>}
           {errorBox}
           {banner && <Notice tone={banner.tone}><span className="whitespace-pre-line">{banner.text}</span></Notice>}
-          <div>
+          <div ref={tabBarRef} className="scroll-mt-4">
             <Tabs name="school" label="Your registration" tabs={TABS} active={tab} onChange={changeTab} variant="underline" />
             {/* Always on the page, so that a screen reader reads each new notice. */}
             <div ref={noticeRef} role="status" aria-live="polite" className="scroll-mt-4">
@@ -169,7 +181,7 @@ export default function DashboardPage() {
           <TabPanel name="school" active={tab} className="pt-2">
             {tab === 'overview' && (
               <OverviewTab data={data} onAddFirst={() => { changeTab('students'); setStartAdding(true); }}
-                onShowPayments={() => changeTab('payments')} />
+                onShowPayments={showPayments} />
             )}
             {tab === 'students' && <StudentsTab data={data} reload={reload} notify={setNotice} startAdding={startAdding} />}
             {tab === 'payments' && <PaymentsTab data={data} reload={reload} notify={setNotice} />}

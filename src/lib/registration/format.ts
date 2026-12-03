@@ -137,6 +137,16 @@ function sentence(note: string | null): string {
   return t === '' || /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
+/**
+ * The note of a rejected payment in quotes at the end of a sentence of a school screen, with the sentence's full stop:
+ * `"Blurred photo".`, but `"Wrong amount. Please send it again."` with no second mark when the note already ends with
+ * `.`, `!` or `?` (the rule of sentence()).
+ */
+export function quotedNote(note: string): string {
+  const t = note.trim();
+  return /[.!?]$/.test(t) ? `"${t}"` : `"${t}".`;
+}
+
 /** WhatsApp message texts (design 3.7). The temporary password is never put in a message or a link. */
 export const WA = {
   approved(a: Account, origin: string, w: WindowState): string {
@@ -164,6 +174,6 @@ export const WA = {
   paymentRejected(a: Account, p: Payment, currency: string): string {
     const note = sentence(p.review_note);
     return `Hello ${a.contact_name}, your payment of ${formatMoney(p.amount_cents, currency)} made on ${formatDate(p.paid_on)} `
-      + `(${PAYMENT_METHOD_LABELS[p.method]}) could not be verified${note ? `: ${note}` : '.'} Please see the Payments tab. MakeX Lebanon`;
+      + `(${PAYMENT_METHOD_LABELS[p.method]}) could not be verified${note ? `: ${note}` : '.'} Please see the Fees & payments tab. MakeX Lebanon`;
   },
 };

@@ -1,9 +1,10 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ageOn, ageRangeLabel, birthRange, birthRangeText, categoryLabel, checkEligibility, computeStatement, countStudents, dateFromParts,
-  dateParts, duplicateMessage, findDuplicate, findLookalike, fittingCategories, isIsoDate, paymentLookalikes, phoneSearchDigits,
-  registrationWindow, sameStudent, searchMatches, sortCategories, sortStudents, studentKey, toAsciiDigits, todayIn,
+  ageOn, ageRangeLabel, birthRange, birthRangeText, categoryLabel, categoryRoster, checkEligibility, computeStatement, countStudents,
+  dateFromParts, dateParts, duplicateMessage, findDuplicate, findLookalike, fittingCategories, isIsoDate, normTeamName,
+  paymentLookalikes, phoneSearchDigits, registrationWindow, sameStudent, searchMatches, sortCategories, sortStudents, studentKey,
+  toAsciiDigits, todayIn,
 } from '@/lib/registration/logic';
 import { SEED_CATEGORIES } from '@/lib/registration/seed';
 import type { Account, Category, Payment, Student } from '@/lib/registration/types';
@@ -273,6 +274,79 @@ describe('counting, duplicates and look-alikes', () => {
     assert.deepEqual(paymentLookalikes(r1, [r1, r2]), []);
     const elsewhere = payment({ account_id: uuid(3), reference: '', amount_cents: 5000, paid_on: '2026-12-03' });
     assert.deepEqual(paymentLookalikes(q, [elsewhere]), []);
+  });
+});
+
+describe('students by category (the school\'s Overview)', () => {
+  const cadet = cat(1, 'Fire Cadet', 4, 5, 10);
+  const closed = { ...cat(2, 'Old Cup', null, null, 20), active: false };
+  const fighter = cat(3, 'Fire Fighter', 8, 9, 30);
+  const empty = cat(4, 'Empty', null, null, 5);
+  const ali = { first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05' };
+
+  test('normTeamName: trimmed, inner spaces collapsed, case ignored; no name or a blank one is ""', () => {
+    assert.equal(normTeamName('  Blue   Team '), 'blue team');
+    assert.equal(normTeamName('BLUE\tteam'), 'blue team');
+    assert.equal(normTeamName('Blue Team'), normTeamName('blue  TEAM'));
+    assert.equal(normTeamName('Équipe'), 'équipe', 'accents are kept');
+    assert.equal(normTeamName(null), '');
+    assert.equal(normTeamName(''), '');
+    assert.equal(normTeamName('   '), '');
+  });
+
+  test('categories in category order, only those with students; an inactive one with students is kept', () => {
+    const list = [
+      student({ first_name: 'Nour', last_name: 'Zein', category_id: fighter.id, team_name: 'Comets' }),
+      student({ first_name: 'Rami', last_name: 'Aoun', category_id: closed.id }),
+      student({ first_name: 'Lea', last_name: 'Saad', category_id: cadet.id, team_name: 'Blue' }),
+      student({ first_name: 'Omar', last_name: 'Kassab', category_id: uuid(999), team_name: 'Ghosts' }), // unknown category
+    ];
+    const r = categoryRoster(list, [fighter, empty, closed, cadet]);
+    assert.deepEqual(r.rows.map((row) => row.label), ['Fire Cadet 4–5', 'Old Cup (all ages)', 'Fire Fighter 8–9']);
+    assert.deepEqual(r.rows.map((row) => row.category_id), [cadet.id, closed.id, fighter.id]);
+    assert.equal(r.registrations, 3, 'the student of an unknown category is left out, as in computeStatement');
+  });
+
+  test('teams: names compared without case and extra spaces, first-seen spelling, sorted; null and blank names are no team', () => {
+    const list = [
+      student({ first_name: 'A', last_name: 'One', category_id: cadet.id, team_name: 'Red' }),
+      student({ first_name: 'B', last_name: 'Two', category_id: cadet.id, team_name: '  green   team ' }),
+      student({ first_name: 'C', last_name: 'Three', category_id: cadet.id, team_name: 'RED' }),
+      student({ first_name: 'D', last_name: 'Four', category_id: cadet.id, team_name: 'Green Team' }),
+      student({ first_name: 'E', last_name: 'Five', category_id: cadet.id, team_name: null }),
+      student({ first_name: 'F', last_name: 'Six', category_id: cadet.id, team_name: '' }),
+      student({ first_name: 'G', last_name: 'Seven', category_id: cadet.id, team_name: '   ' }),
+      student({ first_name: 'H', last_name: 'Eight', category_id: cadet.id, team_name: 'alpha' }),
+    ];
+    assert.deepEqual(categoryRoster(list, [cadet]).rows, [
+      { category_id: cadet.id, label: 'Fire Cadet 4–5', students: 8, teams: ['alpha', 'green team', 'Red'], without_team: 3 },
+    ]);
+  });
+
+  test('the same team name in two categories is two teams; totals add the rows up; a child in two categories counts once', () => {
+    const list = [
+      student({ ...ali, category_id: cadet.id, team_name: 'Blue' }),
+      student({ ...ali, first_name: ' ali ', category_id: fighter.id, team_name: 'blue' }), // the same child
+      student({ first_name: 'Maya', last_name: 'Haddad', category_id: fighter.id, team_name: 'Blue' }),
+      student({ first_name: 'Karim', last_name: 'Abi', category_id: fighter.id }),
+    ];
+    const { rows, ...totals } = categoryRoster(list, [cadet, fighter]);
+    assert.deepEqual(rows.map((row) => [row.students, row.teams, row.without_team]), [[1, ['Blue'], 0], [3, ['blue'], 1]]);
+    assert.deepEqual(totals, { registrations: 4, students: 3, teams: 2, without_team: 1, in_several_categories: [2] });
+  });
+
+  test('in_several_categories: the number of categories of each child in more than one, ascending', () => {
+    const three = [cadet, closed, fighter].map((c) => student({ ...ali, category_id: c.id }));
+    const two = [cadet, fighter].map((c) => student({ first_name: 'Maya', last_name: 'Saad', category_id: c.id }));
+    const r = categoryRoster([...three, ...two, student({ first_name: 'Rami', last_name: 'Aoun', category_id: cadet.id })], [cadet, closed, fighter]);
+    assert.deepEqual(r.in_several_categories, [2, 3]);
+    assert.equal(r.registrations, 6);
+    assert.equal(r.students, 3);
+  });
+
+  test('no students: no rows and zero totals', () => {
+    assert.deepEqual(categoryRoster([], [cadet, fighter]),
+      { rows: [], registrations: 0, students: 0, teams: 0, without_team: 0, in_several_categories: [] });
   });
 });
 
