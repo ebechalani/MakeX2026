@@ -15,6 +15,8 @@
 - `/judge` — Judge interface (queue, scoring, signatures)
 - `/coach` — Coach/teacher team tracker
 - `/live` — Public display screen (NOW/NEXT/PREPARE)
+- `/registration` — Registration 2027 for schools and clubs (sign-up, students, payment receipts)
+- `/registration/admin` — Registration 2027 for the organiser (accounts, prices, payments, Excel export)
 
 ## Supabase Realtime
 
@@ -23,3 +25,76 @@ Enable realtime for the `passations`, `categories`, and `tables` tables in the S
 ## Deploy
 
 Push to GitHub and connect to Vercel. Add environment variables in Vercel dashboard.
+
+## Registration 2027
+
+### What it does
+
+- `/registration` lets schools and clubs sign up, wait for approval, add their students to a category (with an age check on the reference date), see the amount to pay (only categories with a price count) and send payment receipts.
+- `/registration/admin` is for the organiser: approve accounts, set prices, verify payments, see the totals and download the students as an Excel file. No public page links to it.
+
+### Setup (once)
+
+1. **Supabase → Project Settings → API Keys:** create a dedicated secret key (Secret keys → New) named `registration-2027`. If it ever leaks, delete that key alone; the rest of the portal keeps working. (If the project only has the legacy keys, use the `service_role` key; rotating it later also changes the anon key of the whole portal.)
+2. **Vercel → Project → Settings → Environment Variables, Production only:**
+   - `SUPABASE_SERVICE_ROLE_KEY` = that key, marked **Sensitive**. Never put it in a `NEXT_PUBLIC_` variable, and do not add it to Preview: a preview build runs the code of any branch.
+   - `REGISTRATION_ADMIN_PASSWORD` = **at least 20 random characters made by a password manager**, without the word `makex`, marked **Sensitive**. (The server refuses a value shorter than 16 characters or containing `makex` in any letter case.) It is used only by `/registration/admin`; changing it logs out every open organiser session of this section. The old `/admin` keeps its own `ADMIN_PASSWORD`: if that one is not set in Vercel, set it too, so that the old built-in fallback is never used.
+   - Never set `REGISTRATION_DEMO_STORE`.
+   - Keep **Vercel → Settings → Git → Git Fork Protection** on.
+3. **Redeploy** (Deployments → … → Redeploy).
+4. **Supabase → SQL Editor → New query:** paste `supabase/registration-2027.sql` → Run. Expect `Registration 2027 is ready | 10 | false | 1 | 0`.
+   - If `receipts_guard` is `0`, Supabase did not let the SQL editor add the guard policy (a warning says so). The bucket is still private and served only through the website. Check under Storage → Policies that every policy on `storage.objects` names its bucket, and tell the developer.
+   - If `realtime_tables` is not `0`, turn Realtime off for the `reg_` tables (Database → Publications).
+5. **Check in Supabase:** Storage shows `registration-receipts` as **Private**; Table Editor shows the seven `reg_` tables, each with "RLS enabled".
+6. **Open `/registration/admin`** and log in:
+   - **Settings, before sharing the link:** how schools can contact you (shown on every school screen), the currency (before any price: it cannot change later), the reference date for ages (default 1 January 2027), the payment details for bank transfer, OMT and Whish Money, and an optional closing date;
+   - **Categories & prices:** set the prices when they are known.
+7. **First approval and a test:** sign up a test school at `/registration/signup`, approve it in Accounts, add a student, send a payment receipt with a test photo, open the receipt from the organiser's Payments tab, then verify it. Then remove the student, reject the test payment (note "test") and reject the test account. Real schools can then sign up.
+8. **Every day:** verify the new payment receipts (below).
+
+### Approving schools
+
+- The **Accounts** tab opens on the pending sign-ups when there are any; the badge on the tab shows how many are waiting.
+- **Approve** lets the school register its students at once; **Reject**, **Suspend** and **Reactivate** also take effect at once. After each action, **Send on WhatsApp** opens a prepared message to the school.
+- **Reset password** (on every row) asks for your organiser password, then shows a new password once: send the WhatsApp message, then the password in a second message.
+
+### Verifying payments
+
+- The **Payments** tab lists the **Payments to verify**, oldest first, each with its receipt. Compare the receipt with the bank, OMT or Whish statement, then **Verify payment**, or **Reject payment** with a note that tells the school what to send; the school sees the result and the note at once.
+- Only verified payments count. A school sees `Total to pay`, `Paid (verified)`, `Not verified yet` and `Left to pay` (or `Overpaid`); the Summary tab shows `Total due`, `Verified`, `Not verified yet` and `Still to receive` for each school.
+- A category without a price shows "price to be announced" and is not counted in any total until you set its price.
+
+### Correcting a school's details
+
+Supabase → Table Editor → `reg_accounts`. Phones are stored as digits with an optional leading `+` (`+9613123456`), e-mails in lower case, names without spaces at either end; the database refuses other forms.
+
+### Age exceptions
+
+Widen the category's ages (Categories & prices → Edit), add the student, then put the ages back. Students already registered are not checked again.
+
+### Privacy and security
+
+- All data goes through the server with the service role key; RLS is on with no policies on the `reg_` tables; the receipts bucket is private, with a guard policy and 2-minute links.
+- Passwords are hashed with scrypt; sessions are HttpOnly cookies (schools 7 days, organiser 12 hours); organiser sessions end when `REGISTRATION_ADMIN_PASSWORD` changes.
+- The pages and answers of this section can't be shown inside a frame on another site (`X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, set in `next.config.ts`).
+- **This section shares its web address with the rest of the portal.** Until the legacy `/admin` print page is fixed, log out of `/registration/admin` before using `/admin`, or use a separate browser profile for `/admin`.
+- The old `/admin` uses a different variable, `ADMIN_PASSWORD`, with weaker limits; it cannot open `/registration/admin`.
+- Never create views, functions or policies on the `reg_` tables, and never turn on Realtime for them.
+- Log-in is rate-limited: 10 wrong school passwords per username and 30 per IP address in 15 minutes, 5 wrong organiser passwords per IP address in 15 minutes, and 10 sign-ups per IP address and 60 in all per hour. The trade-off: someone who knows a username can keep that school locked out for 15 minutes at a time; **Reset password** clears the lock. To lift every lock at once: `DELETE FROM public.reg_login_attempts;` (or only some scopes, for example `WHERE scope = 'admin_ip'`).
+- `reg_login_attempts` also holds short-lived receipt slots (scope `account`) while receipts are uploaded; deleting them is harmless.
+- Under a flood of sign-ups or log-ins: Vercel → Firewall → turn on Attack Challenge Mode, then `DELETE FROM public.reg_login_attempts WHERE scope IN ('signup_ip', 'signup_all');`.
+- If a school always gets "Please log in." right after logging in, someone planted a second cookie with the same name in its browser (two cookies of one name count as no session): clear the site's cookies in that browser, then log in again.
+
+### Data retention
+
+- At the end of the season (default 31 March 2028), run in the SQL editor:
+  `BEGIN; DELETE FROM public.reg_sessions; DELETE FROM public.reg_login_attempts; DELETE FROM public.reg_payments; DELETE FROM public.reg_students; DELETE FROM public.reg_accounts; COMMIT;`
+- Then Storage → `registration-receipts` → Empty bucket (deleting rows of `storage.objects` in SQL does not delete the files).
+- Then delete the exported Excel files.
+- When a parent asks for deletion during the season: remove the student in the organiser's Students tab.
+
+### For developers
+
+- `npm test` runs the tests without Supabase. If tsx fails with `EADDRINUSE`, set a short `TMPDIR` (its IPC socket path is too long).
+- Demo mode: `REGISTRATION_DEMO_STORE=memory` keeps everything in memory (lost on restart). Use it only with `next build`, then `next start -H 127.0.0.1`, on a local copy: off Vercel the per-IP limits trust the client's `X-Real-IP` and `X-Forwarded-For` headers, so the demo server must not be reachable from other machines. Demo mode is refused on Vercel and next to `SUPABASE_SERVICE_ROLE_KEY`, and the organiser log-in still needs a `REGISTRATION_ADMIN_PASSWORD` (make a random one for the session).
+- The SQL check on a local Postgres 16: in a new database run `supabase/tests/supabase-stub.sql`, then `supabase/registration-2027.sql` twice, then `UPDATE public.reg_categories SET price_cents = 5000 WHERE code = 'drone'` and `UPDATE storage.buckets SET public = true WHERE id = 'registration-receipts'`, then `supabase/registration-2027.sql` a third time, then `supabase/tests/registration-2027.checks.sql`, all with `psql -v ON_ERROR_STOP=1`. Each run of the SQL file prints `Registration 2027 is ready | 10 | f | 1 | 0`, and the checks end with `all checks passed`.

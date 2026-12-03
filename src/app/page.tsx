@@ -2,6 +2,22 @@ import Link from 'next/link';
 
 const pages = [
   {
+    href: '/registration',
+    label: 'Registration 2027',
+    description: 'New for Season 2027. Schools and clubs: create a new account, register your students by category, see the amount to pay and send your payment receipts.',
+    gradient: 'from-blue-700 to-indigo-900',
+    border: 'border-blue-600',
+    badge: 'Season 2027',
+    badgeColor: 'bg-blue-500',
+    wide: true,
+    icon: (
+      <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+          d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
+      </svg>
+    ),
+  },
+  {
     href: '/admin',
     label: 'Admin Panel',
     description: 'Manage categories, tables, and passations. View all judge results.',
@@ -122,7 +138,7 @@ export default function Home() {
             <Link
               key={p.href}
               href={p.href}
-              className={`group relative bg-gradient-to-br ${p.gradient} border ${p.border} rounded-2xl p-7 flex flex-col gap-4 shadow-2xl transition-all duration-200 hover:scale-[1.02] hover:shadow-blue-900/30`}
+              className={`group relative bg-gradient-to-br ${p.gradient} border ${p.border} rounded-2xl p-7 flex flex-col gap-4 shadow-2xl transition-all duration-200 hover:scale-[1.02] hover:shadow-blue-900/30 ${p.wide ? 'sm:col-span-2' : ''}`}
             >
               <div className="flex items-start justify-between">
                 <div className="p-2.5 bg-white/10 rounded-xl text-white">{p.icon}</div>
