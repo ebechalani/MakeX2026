@@ -3,21 +3,34 @@
 // The school's first screen: how many students, categories and teams it registered, then its students by category with
 // their teams. No money here: the organiser asked for a first screen about the students, with the fees in their own tab
 // (Fees & payments, FeesSummary.tsx). A rejected payment that no later receipt answered is shown first, with its note,
-// because the school must send the receipt again (UX review 1b).
+// because the school must send the receipt again (UX review 1b). With no student yet, the way to add one comes first.
+import { quotedNote } from '@/lib/registration/format';
 import { categoryRoster, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
 import type { Payment, SchoolDashboard } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 
-const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold align-top';
+/** The tab's name inside a sentence, with non-breaking spaces: it never breaks across two lines. */
+const FEES_TAB = 'Fees\u00a0&\u00a0payments';
+// Three cards: two per row on a phone with the third across both columns, so that no card sits alone at half width;
+// one row of three from sm up (the five-column grid of cls.statGrid is for the five figures of Your fees).
+const STATS = 'grid grid-cols-2 sm:grid-cols-3 gap-3';
+const ACROSS_ON_PHONE = 'col-span-2 sm:col-span-1';
+// Students by category from sm up: the category in a third of the width, the students in a narrow column, then the teams,
+// left-aligned like the team names under their number, so that they read next to the category (browser look at 1440:
+// right-aligned, they sat at the far edge of the table). On a phone (phones review, finding 6) Students and Teams are
+// hidden, and the lines under the category say the same ("3 students · 2 teams", then the team names).
+const TH_CATEGORY = 'text-left px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap sm:w-1/3';
+const TH_STUDENTS = 'hidden sm:table-cell sm:w-28 text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
+const TH_TEAMS = 'hidden sm:table-cell text-left pl-6 pr-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
 const TD_LABEL = 'px-3 py-2.5 text-white/80 align-top min-w-[8rem] sm:min-w-[10rem]';
-// Students by category on a phone (phones review, finding 6): Students and Teams are hidden, and the lines under the
-// category say the same ("3 students · 2 teams", then the team names), so nothing scrolls sideways.
-const TH_NUM_WIDE_ONLY = 'hidden sm:table-cell text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
-const TD_NUM_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white/80 text-right tabular-nums whitespace-nowrap align-top';
-const TD_TEAMS_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white/80 text-right tabular-nums align-top'; // the names wrap
-const TD_TOTAL_NUM_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap align-top';
+const TD_STUDENTS = 'hidden sm:table-cell px-3 py-2.5 text-white/80 text-right tabular-nums whitespace-nowrap align-top';
+const TD_TEAMS = 'hidden sm:table-cell pl-6 pr-3 py-2.5 text-white/80 text-left tabular-nums align-top'; // the names wrap
+const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold align-top';
+const TD_TOTAL_STUDENTS = 'hidden sm:table-cell px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap align-top';
+const TD_TOTAL_TEAMS = 'hidden sm:table-cell pl-6 pr-3 py-2.5 text-white font-semibold text-left tabular-nums whitespace-nowrap align-top';
 const PHONE_LINE = 'mt-0.5 text-xs font-normal text-white/60 sm:hidden';
+const TOTAL_NOTE = 'mt-0.5 text-xs font-normal text-white/60'; // on every screen size
 // A long team name breaks anywhere, so that it never widens the table (a team name can have 60 characters).
 const PHONE_TEAMS = 'mt-0.5 text-xs font-normal text-white/60 wrap-anywhere sm:hidden';
 const TEAMS = 'mt-0.5 text-xs text-white/60 wrap-anywhere';
@@ -32,23 +45,30 @@ export function unansweredRejections(payments: Payment[]): Payment[] {
 
 /** The notice of the rejected payments, without their amounts: the money is in Fees & payments. */
 function rejectedText(rejected: Payment[]): string {
-  if (rejected.length > 1) {
-    return `${rejected.length} payment receipts were rejected. Open Fees & payments to read why and send them again.`;
-  }
+  // Several: their notes are not quoted here, so the sentence says where to read why.
+  if (rejected.length > 1) return `${rejected.length} payment receipts were rejected. Open ${FEES_TAB} to read why and send them again.`;
   const note = (rejected[0]?.review_note ?? '').trim();
   return note === ''
-    ? 'Your payment receipt was rejected. Open Fees & payments to send it again.'
-    : `Your payment receipt was rejected: "${note}". Open Fees & payments to read why and send it again.`;
+    ? `Your payment receipt was rejected. Open ${FEES_TAB} to send it again.`
+    : `Your payment receipt was rejected: ${quotedNote(note)} Open ${FEES_TAB} to send it again.`;
 }
 
-/** The note under Students when a child is in more than one category: "13 registrations: 1 student is in 2 categories". */
-function registrationsNote(r: CategoryRoster): string | undefined {
+/**
+ * Why the number of children and the number of registrations differ, said from either side. Under the Students card,
+ * which counts children: "9 registrations: 1 student is in 2 categories". Under the table's total, which adds up the
+ * registrations: "8 different students: 1 is in 2 categories". Nothing when each child has one registration.
+ */
+function severalNote(r: CategoryRoster, side: 'card' | 'total'): string | undefined {
   if (r.registrations === r.students) return undefined;
-  const registrations = plural(r.registrations, 'registration', 'registrations');
+  const head = side === 'card'
+    ? plural(r.registrations, 'registration', 'registrations')
+    : plural(r.students, 'different student', 'different students');
   const several = r.in_several_categories;
-  if (several.length === 0) return registrations;
+  if (several.length === 0) return head; // a child registered twice in one category
+  const who = several.length === 1 ? (side === 'card' ? '1 student is' : '1 is')
+    : `${several.length} ${side === 'card' ? 'students are' : 'are'}`;
   const where = several.every((k) => k === several[0]) ? `${several[0]} categories` : 'more than one category';
-  return `${registrations}: ${several.length === 1 ? '1 student is' : `${several.length} students are`} in ${where}`;
+  return `${head}: ${who} in ${where}`;
 }
 
 /** The lines under a category's number of teams: its team names, and how many of its students have no team name. */
@@ -66,8 +86,15 @@ export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
 }) {
   const roster = categoryRoster(data.students, data.categories);
   const used = roster.rows.length;
-  const open = data.categories.filter((c) => c.active).length;
+  // "3 of the 10 open categories": only while the school can register students (no category is open once registration
+  // has closed, by the switch or after the closing date) and when each category it uses is open to schools. A category
+  // closed to schools that still has students counts in the figure, so "of the 9 open categories" would count it among
+  // them (review: "3, of 9 open" with Capelli Soccer closed; "of 10 open" under "Registration is closed").
+  const openIds = new Set(data.categories.filter((c) => c.active).map((c) => c.id));
+  const openNote = data.window.open && openIds.size > 0 && roster.rows.every((r) => openIds.has(r.category_id))
+    ? `of the ${plural(openIds.size, 'open category', 'open categories')}` : undefined;
   const rejected = unansweredRejections(data.payments);
+  const totalNote = severalNote(roster, 'total');
 
   return (
     <div className="space-y-6">
@@ -79,14 +106,8 @@ export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
           </div>
         </Notice>
       )}
-      <div className={cls.statGrid}>
-        <Stat label="Students" value={String(roster.students)} note={registrationsNote(roster)} />
-        {/* An inactive category that still has students counts too: "of 2 open" under 3 would not make sense. */}
-        <Stat label="Categories" value={String(used)} note={open > 0 && used <= open ? `of ${open} open` : undefined} />
-        <Stat label="Teams" value={String(roster.teams)} note={roster.without_team > 0
-          ? `${plural(roster.without_team, 'registration', 'registrations')} without a team name` : undefined} />
-      </div>
 
+      {/* No student yet: no figures at 0, only the way to add the first student (or why none can be added). */}
       {data.students.length === 0 ? (
         <div className={cls.card}>
           {data.window.open ? (
@@ -99,52 +120,63 @@ export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
           )}
         </div>
       ) : (
-        <section className="space-y-2">
-          <h2 className={cls.h2}>Students by category</h2>
-          <TableFrame label="Students by category">
-            <table className={cls.table}>
-              <thead className={cls.thead}>
-                <tr>
-                  <th className={cls.th}>Category</th>
-                  <th className={TH_NUM_WIDE_ONLY}>Students</th>
-                  <th className={TH_NUM_WIDE_ONLY}>Teams</th>
-                </tr>
-              </thead>
-              <tbody className={cls.tbody}>
-                {roster.rows.map((r) => (
-                  <tr key={r.category_id} className={cls.tr}>
-                    <td className={TD_LABEL}>
-                      {r.label}
-                      <div className={PHONE_LINE}>{`${plural(r.students, 'student', 'students')} · ${plural(r.teams.length, 'team', 'teams')}`}</div>
-                      <TeamLines row={r} className={PHONE_TEAMS} />
-                    </td>
-                    <td className={TD_NUM_WIDE_ONLY}>{r.students}</td>
-                    <td className={TD_TEAMS_WIDE_ONLY}>
-                      {r.teams.length}
-                      <TeamLines row={r} className={TEAMS} />
-                    </td>
+        <>
+          <div className={STATS}>
+            <Stat label="Students" value={String(roster.students)} note={severalNote(roster, 'card')} />
+            <Stat label="Categories" value={String(used)} note={openNote} />
+            <Stat label="Teams" value={String(roster.teams)} className={ACROSS_ON_PHONE} note={roster.without_team > 0
+              ? `${plural(roster.without_team, 'registration', 'registrations')} without a team name` : undefined} />
+          </div>
+
+          <section className="space-y-2">
+            <h2 className={cls.h2}>Students by category</h2>
+            <TableFrame label="Students by category">
+              <table className={cls.table}>
+                <thead className={cls.thead}>
+                  <tr>
+                    <th className={TH_CATEGORY}>Category</th>
+                    <th className={TH_STUDENTS}>Students</th>
+                    <th className={TH_TEAMS}>Teams</th>
                   </tr>
-                ))}
-              </tbody>
-              {/* A child in two categories counts once in the total, as in Students above. */}
-              <tfoot className="border-t border-white/10 bg-white/5">
-                <tr>
-                  <td className={TD_TOTAL}>
-                    Total
-                    <div className={PHONE_LINE}>{`${plural(roster.students, 'student', 'students')} · ${plural(roster.teams, 'team', 'teams')}`}</div>
-                  </td>
-                  <td className={TD_TOTAL_NUM_WIDE_ONLY}>{roster.students}</td>
-                  <td className={TD_TOTAL_NUM_WIDE_ONLY}>{roster.teams}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </TableFrame>
-        </section>
+                </thead>
+                <tbody className={cls.tbody}>
+                  {roster.rows.map((r) => (
+                    <tr key={r.category_id} className={cls.tr}>
+                      <td className={TD_LABEL}>
+                        {r.label}
+                        <div className={PHONE_LINE}>{`${plural(r.students, 'student', 'students')} · ${plural(r.teams.length, 'team', 'teams')}`}</div>
+                        <TeamLines row={r} className={PHONE_TEAMS} />
+                      </td>
+                      <td className={TD_STUDENTS}>{r.students}</td>
+                      <td className={TD_TEAMS}>
+                        {r.teams.length}
+                        <TeamLines row={r} className={TEAMS} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                {/* The columns added up: a child in two categories counts in both, as in the rows above; the line under
+                    Total says how many different children that is (the Students card above counts children). */}
+                <tfoot className="border-t border-white/10 bg-white/5">
+                  <tr>
+                    <td className={TD_TOTAL}>
+                      Total
+                      <div className={PHONE_LINE}>{`${plural(roster.registrations, 'student', 'students')} · ${plural(roster.teams, 'team', 'teams')}`}</div>
+                      {totalNote && <div className={TOTAL_NOTE}>{totalNote}</div>}
+                    </td>
+                    <td className={TD_TOTAL_STUDENTS}>{roster.registrations}</td>
+                    <td className={TD_TOTAL_TEAMS}>{roster.teams}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </TableFrame>
+          </section>
+        </>
       )}
 
       <div className={cls.card}>
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-white/70">Fees, payments and how to pay are in Fees & payments.</p>
+          <p className="text-sm text-white/70">Your fees, how to pay and your payment receipts.</p>
           <button type="button" onClick={onShowPayments} className={cls.btnSecondary}>Open Fees & payments</button>
         </div>
       </div>

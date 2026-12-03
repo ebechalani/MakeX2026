@@ -2,11 +2,13 @@
 
 // The school's students, one table per category, with add, edit, "add to another category" and remove while
 // registration is open (design 5.3.6). On a phone the date of birth, the age and the team sit under the name, so that the
-// table fits the screen with its buttons (UX review 6).
+// table fits the screen with its buttons (UX review 6). No price on this tab: the organiser asked to keep it in its own
+// tab (Fees & payments), so each category says how many registrations and teams it has, and the guide and the student
+// form leave the price out.
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatDate, formatMoney } from '@/lib/registration/format';
-import { ageOn, categoryLabel, countStudents, sortCategories, sortStudents } from '@/lib/registration/logic';
+import { formatDate } from '@/lib/registration/format';
+import { ageOn, categoryLabel, categoryRoster, countStudents, sortCategories, sortStudents } from '@/lib/registration/logic';
 import type { SchoolDashboard, Student, StudentInput } from '@/lib/registration/types';
 import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
@@ -80,6 +82,8 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
   const groups = sortCategories(data.categories)
     .map((c) => ({ c, rows: sortStudents(data.students.filter((s) => s.category_id === c.id), data.categories) }))
     .filter((g) => g.rows.length > 0);
+  // The teams of each category, counted as on the Overview (a team name in one category, without case or extra spaces).
+  const teamsIn = new Map(categoryRoster(data.students, data.categories).rows.map((r) => [r.category_id, r.teams.length]));
   const n = data.students.length;
   const children = countStudents(data.students);
   const countText = children === n
@@ -88,7 +92,7 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
 
   return (
     <div className="space-y-6">
-      <CategoryGuide categories={data.categories} referenceDate={ref} currency={currency} />
+      <CategoryGuide categories={data.categories} referenceDate={ref} currency={currency} prices={false} />
 
       {(open || n > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -109,12 +113,11 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
         </div>
       ) : groups.map(({ c, rows }) => {
         const label = categoryLabel(c);
-        const price = c.price_cents === null ? 'price to be announced' : `${formatMoney(c.price_cents, currency)} per student`;
         return (
           <section key={c.id} className="space-y-2">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h2 className={cls.h2}>{label}</h2>
-              <p className={cls.muted}>{`${price} · ${plural(rows.length, 'registration', 'registrations')}`}</p>
+              <p className={cls.muted}>{`${plural(rows.length, 'student', 'students')} · ${plural(teamsIn.get(c.id) ?? 0, 'team', 'teams')}`}</p>
             </div>
             <TableFrame label={`Students in ${label}`}>
               <table className={cls.table}>
@@ -183,6 +186,7 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
             settings={data.settings}
             today={data.window.today}
             students={data.students}
+            showPrice={false}
             initial={form.mode === 'edit' ? form.student : undefined}
             prefill={form.mode === 'add' ? form.prefill : undefined}
             onSubmit={(input) => submit(form, input)}

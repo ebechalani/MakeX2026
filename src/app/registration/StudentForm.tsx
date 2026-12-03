@@ -23,6 +23,7 @@ export interface StudentFormProps {
   prefill?: Partial<StudentInput>;        // add mode, from "Add to another category"
   accounts?: Account[];                   // organiser add mode: shows "School or club *" select first
   organiser?: boolean;                    // true: inactive categories selectable (labelled "(closed to schools)")
+  showPrice?: boolean;                    // false: no price under Category (the school's form: its fees are on Fees & payments)
   onSubmit: (input: StudentInput & { account_id?: string }) => Promise<ApiResult<{ student: Student }>>;
   onSaved: (message: string) => void;     // parent shows the notice and reloads in the background; it does not close the modal
   onClose: () => void;                    // Cancel, Done, Close and Escape
@@ -71,7 +72,10 @@ function focusField(f: FieldName): void {
 }
 
 export default function StudentForm(props: StudentFormProps) {
-  const { mode, categories, settings, today, students, initial, prefill, accounts, organiser = false, onSubmit, onSaved, onClose, onRefresh } = props;
+  const {
+    mode, categories, settings, today, students, initial, prefill, accounts, organiser = false, showPrice = true, onSubmit, onSaved,
+    onClose, onRefresh,
+  } = props;
   const pickAccount = mode === 'add' && accounts !== undefined;
   const start = initial ?? prefill;
   const startDob = dateParts(start?.date_of_birth ?? '');
@@ -132,7 +136,8 @@ export default function StudentForm(props: StudentFormProps) {
   }, [own, categoryId]);
 
   const currency = settings.currency;
-  // The price is under the select, not in the option: a phone cut the option off (final review, finding 15).
+  // The price is under the select, not in the option: a phone cut the option off (final review, finding 15). The school's
+  // form leaves it out (showPrice={false}): the organiser asked to keep the price on the school's Fees & payments tab.
   const optionText = (c: Category) => `${categoryLabel(c)}${organiser && !c.active ? ' (closed to schools)' : ''}`;
   const priceText = (c: Category) => (c.price_cents === null ? 'Price to be announced.' : `${formatMoney(c.price_cents, currency)} per student.`);
 
@@ -354,14 +359,14 @@ export default function StudentForm(props: StudentFormProps) {
         <select id="category_id" autoFocus={!pickAccount && prefill !== undefined} value={categoryId} aria-required="true"
           aria-invalid={errors.category_id !== undefined || (shownLive !== null && !shownLive.ok)}
           aria-describedby={[
-            category ? 'category_id-price' : '', describedBy('category_id', !settings.allow_multi_category, errors.category_id),
+            showPrice && category ? 'category_id-price' : '', describedBy('category_id', !settings.allow_multi_category, errors.category_id),
             shownLive ? 'category_id-live' : '',
           ].filter((x) => x).join(' ') || undefined}
           onChange={(e) => { setCategoryId(e.target.value); edited('category_id', 'date_of_birth'); }} className={cls.select}>
           <option value="">Select…</option>
           {offered.map((c) => <option key={c.id} value={c.id}>{optionText(c)}</option>)}
         </select>
-        {category && <p id="category_id-price" className={cls.hint}>{priceText(category)}</p>}
+        {showPrice && category && <p id="category_id-price" className={cls.hint}>{priceText(category)}</p>}
         {shownLive && <p id="category_id-live" role="status" className={shownLive.ok ? HINT_GOOD : HINT_BAD}>{shownLive.text}</p>}
       </Field>
 

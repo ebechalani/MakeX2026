@@ -52,16 +52,20 @@ describe('school Fees & payments tab', () => {
     const data = schoolDashboard({ payments: [payment(2, 1, { amount_cents: 2000, status: 'verified', reviewed_at: T1 })] });
     const fees = render(h(PaymentsTab, { ...schoolProps, data }));
     const html = textOf(fees);
-    assert.match(html, /How to pay Overpaid: USD 20\.00/);
+    assert.match(html, /How to pay Overpaid: USD 20\.00 Bank transfer /);
     assert.equal(html.includes('The prices are not set yet'), false);
     assert.deepEqual(statOf(fees, 'Overpaid'), { value: 'USD 20.00', note: 'You paid more than the total.' });
+    assert.equal(html.split('You paid more than the total.').length, 2, 'said once, under Overpaid');
   });
 
-  test('UX 10: registrations without a price are mentioned where the amount is chosen, in the words of Your fees', () => {
+  test('UX 10: registrations without a price are mentioned on the tab where the amount is chosen, once, above How to pay', () => {
+    // Your fees now sits on this tab, just above How to pay, and says it; How to pay said it a second time (the lead's
+    // browser look), so it gives only the amount left to pay.
     const cats = categories({ 'fire-fighter-8-9': 5000 });
     const students = [student(1, 1, 'fire-fighter-8-9'), ...[2, 3, 4].map((n) => student(n, 1, 'drone'))];
     const html = textOf(render(h(PaymentsTab, { ...schoolProps, data: schoolDashboard({ cats, students }) })));
-    assert.match(html, /Left to pay: USD 50\.00 Counts only categories with a price\. 3 more registrations have no price yet\./);
+    assert.match(html, /The price of 1 category is not set yet, so 3 registrations are not counted in the total\. The total will be updated when MakeX Lebanon sets the prices\. .* How to pay Left to pay: USD 50\.00 Bank transfer /);
+    assert.equal(html.match(/not set yet|no price yet/g)?.length, 1);
   });
 
   test('correctness 6: each figure judged by its label (verified, not verified yet, left to pay)', () => {
@@ -78,7 +82,7 @@ describe('school Fees & payments tab', () => {
 describe('school Overview tab', () => {
   test('UX 1b: a rejected payment with no later receipt is shown first, with its note and a way to Fees & payments', () => {
     const html = render(h(OverviewTab, { data: schoolDashboard({ payments: [REJECTED] }), onAddFirst: noop, onShowPayments: noop }));
-    assert.match(textOf(html), /^Your payment receipt was rejected: "Wrong amount"\. Open Fees & payments to read why and send it again\. Open Fees & payments /);
+    assert.match(textOf(html), /^Your payment receipt was rejected: "Wrong amount"\. Open Fees & payments to send it again\. Open Fees & payments /);
     assert.match(html, /<button type="button" class="[^"]*">Open Fees &amp; payments<\/button>/);
     // Answered: a receipt sent after the rejection.
     const later = payment(3, 1, { created_at: '2026-11-22T08:00:00.000Z' });

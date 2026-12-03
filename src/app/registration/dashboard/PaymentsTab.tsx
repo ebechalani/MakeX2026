@@ -153,11 +153,10 @@ export default function PaymentsTab({ data, reload, notify }: {
   const w = s ? statementWords(s, currency) : null;
   // Design 3.7: "not set yet" only when nothing is due while registrations wait for a price, as in Your fees above
   // (correctness review 2: a school with no students and no prices set read "not set yet" here and an amount there).
+  // This one line goes next to the payment details. The notes on the total and on what is not verified yet are in Your
+  // fees, just above: here they were said a second time (the lead's browser look; they came here with UX review 10).
   const noPrice = s === null || w === null || (s.due_cents === 0 && s.unpriced_students > 0);
   const firstLine = noPrice || w === null ? S.noPrice : `${w.leftLabel}: ${w.left}`;
-  const pendingNote = noPrice || w === null ? null : w.pendingNote;
-  // The amount left counts the priced categories only: say so where the amount is chosen (UX review 10).
-  const totalNote = !noPrice && s !== null && w !== null && s.unpriced_students > 0 && s.due_cents > 0 ? w.totalNote : null;
   const details = [
     { title: 'Bank transfer', text: data.settings.bank_details },
     { title: 'OMT', text: data.settings.omt_details },
@@ -175,8 +174,6 @@ export default function PaymentsTab({ data, reload, notify }: {
         <section className={cls.card}>
           <h2 className={cls.h2}>How to pay</h2>
           <p className="mt-2 text-sm text-white/80">{firstLine}</p>
-          {totalNote && <p className={`mt-1 ${cls.muted}`}>{totalNote}</p>}
-          {pendingNote && <p className="mt-1 text-sm text-amber-200/80">{pendingNote}</p>}
           {details.length > 0 ? (
             details.map((d) => (
               <div key={d.title} className="mt-4 border-t border-white/10 pt-4">
