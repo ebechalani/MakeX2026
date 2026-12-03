@@ -8,7 +8,8 @@ import { ageRangeLabel, categoryLabel, sortCategories } from '@/lib/registration
 import type { AdminOverview, Category } from '@/lib/registration/types';
 import { centsToInput, parseAmountToCents, validateCategory } from '@/lib/registration/validate';
 import { api } from '../request';
-import { Field, Modal, Notice, cls } from '../ui';
+import { Modal } from '../Modal';
+import { Field, Notice, cls } from '../ui';
 import type { AdminTabProps } from './page';
 
 type FieldName = 'name' | 'min_age' | 'max_age' | 'price' | 'sort_order' | 'active';

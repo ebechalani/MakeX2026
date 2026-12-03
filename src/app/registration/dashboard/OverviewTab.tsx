@@ -1,9 +1,10 @@
 'use client';
 
-// The school's figures: registrations, the total to pay, what is verified or not yet, what is left (design 5.3.5).
+// The school's figures: registrations, the total to pay, what is verified or not yet, what is left (design 5.3.5). A
+// rejected payment that no later receipt answered is shown first, with its note (UX review 1b).
 import { formatMoney, statementWords } from '@/lib/registration/format';
 import { countStudents } from '@/lib/registration/logic';
-import type { SchoolDashboard } from '@/lib/registration/types';
+import type { Payment, SchoolDashboard } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 
 const TH_NUM = 'text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
@@ -11,7 +12,15 @@ const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold';
 const TD_LABEL = 'px-3 py-2.5 text-white/80 align-top min-w-[10rem]';
 const TD_TOTAL_NUM = 'px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap';
 
-export default function OverviewTab({ data, onAddFirst }: { data: SchoolDashboard; onAddFirst: () => void }) {
+/** Rejected payments sent before any later receipt: once the school sends a receipt after the rejection, it is answered. */
+export function unansweredRejections(payments: Payment[]): Payment[] {
+  return payments.filter((p) => p.status === 'rejected'
+    && !payments.some((q) => q.id !== p.id && q.created_at > (p.reviewed_at ?? p.created_at)));
+}
+
+export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
+  data: SchoolDashboard; onAddFirst: () => void; onShowPayments: () => void;
+}) {
   const s = data.statement;
   if (s === null) return null; // only approved schools reach this tab, and they always have a statement
   const currency = data.settings.currency;
@@ -23,9 +32,21 @@ export default function OverviewTab({ data, onAddFirst }: { data: SchoolDashboar
   const leftNote = [w.leftNote, w.pendingNote].filter((x): x is string => x !== null).join('\n');
   const k = s.unpriced_categories;
   const m = s.unpriced_students;
+  const rejected = unansweredRejections(data.payments);
+  const rejectedText = rejected.length === 1
+    ? `Your payment of ${money(rejected[0].amount_cents)} was rejected: "${rejected[0].review_note ?? ''}". Open Payments to send the receipt again.`
+    : `${rejected.length} payments were rejected. Open Payments to read why and send the receipts again.`;
 
   return (
     <div className="space-y-6">
+      {rejected.length > 0 && (
+        <Notice tone="warning">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="min-w-0 break-words">{rejectedText}</span>
+            <button type="button" onClick={onShowPayments} className={cls.btnSecondary}>Open Payments</button>
+          </div>
+        </Notice>
+      )}
       <div className={cls.statGrid}>
         <Stat label="Registrations" value={String(n)} note={c !== n ? `${c} ${c === 1 ? 'student' : 'students'}` : undefined} />
         <Stat label="Total to pay" value={w.total} note={w.totalNote ?? undefined} />

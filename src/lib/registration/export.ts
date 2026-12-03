@@ -72,7 +72,11 @@ export function fileSlug(name: string): string {
   return slug === '' ? 'school' : slug;
 }
 
-/** `MakeX_2027_${category code or all-categories}[_${school slug}]_${today}.xlsx`, after the active filters. */
-export function exportFileName(today: string, categoryCode?: string, orgName?: string): string {
-  return `MakeX_2027_${categoryCode ?? 'all-categories'}${orgName ? `_${fileSlug(orgName)}` : ''}_${today}.xlsx`;
+/**
+ * `MakeX_2027_${category code or all-categories}[_${school slug}][_filtered]_${today}.xlsx`, after the active filters.
+ * `filtered` is set when a search or "Approved accounts only" narrows the rows, so that two different files never share a
+ * name (correctness review of the pages, finding 5).
+ */
+export function exportFileName(today: string, categoryCode?: string, orgName?: string, filtered = false): string {
+  return `MakeX_2027_${categoryCode ?? 'all-categories'}${orgName ? `_${fileSlug(orgName)}` : ''}${filtered ? '_filtered' : ''}_${today}.xlsx`;
 }

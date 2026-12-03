@@ -8,7 +8,7 @@ import { validateSignup } from '@/lib/registration/validate';
 import ContactLine from '../ContactLine';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Notice, cls } from '../ui';
+import { Notice, cls, describedBy } from '../ui';
 
 type FieldName = 'org_name' | 'org_type' | 'contact_name' | 'phone' | 'email' | 'username' | 'password' | 'password_repeat' | 'consent';
 type Errors = Partial<Record<FieldName, string>>;
@@ -27,6 +27,8 @@ const VALID: Record<Checked, string | boolean> = {
   username: 'valid.user', password: 'Kq7-Zt3-Wv9-Rp5', consent: true,
 };
 const HEADING = 'text-xs font-semibold uppercase tracking-wider text-slate-400';
+/** A radio with its word: taller than a check row, so that it is easy to tap on a phone (UX review 20). */
+const RADIO_ROW = `${cls.checkRow} py-2`;
 const CONSENT = 'I confirm that the parents or guardians of the students I will register agreed to share their names, dates of birth and phone numbers with MakeX Lebanon for the MakeX 2027 competition. MakeX Lebanon keeps these data until 31 March 2028 and then deletes them.';
 
 /** Every wrong field with its sentence (validateSignup itself stops at the first one). */
@@ -129,18 +131,21 @@ export default function SignupPage() {
             <h2 className={HEADING}>Your school or club</h2>
             <AuthField label="Name of the school or club *" htmlFor="org_name" error={errors.org_name}>
               <input id="org_name" type="text" autoComplete="organization" value={orgName} aria-invalid={errors.org_name !== undefined}
+                aria-describedby={describedBy('org_name', false, errors.org_name)}
                 onChange={(e) => { setOrgName(e.target.value); edited('org_name'); }} className={cls.authInput} />
             </AuthField>
             <fieldset className="min-w-0">
               <legend className={cls.authLabel}>School or club? *</legend>
               <div className="flex flex-wrap gap-6">
-                <label htmlFor="org_type_school" className={cls.checkRow}>
+                <label htmlFor="org_type_school" className={RADIO_ROW}>
                   <input id="org_type_school" type="radio" name="org_type" value="school" checked={orgType === 'school'}
+                    aria-describedby={describedBy('org_type', false, errors.org_type)}
                     onChange={() => { setOrgType('school'); edited('org_type'); }} className={cls.checkbox} />
                   School
                 </label>
-                <label htmlFor="org_type_club" className={cls.checkRow}>
+                <label htmlFor="org_type_club" className={RADIO_ROW}>
                   <input id="org_type_club" type="radio" name="org_type" value="club" checked={orgType === 'club'}
+                    aria-describedby={describedBy('org_type', false, errors.org_type)}
                     onChange={() => { setOrgType('club'); edited('org_type'); }} className={cls.checkbox} />
                   Club
                 </label>
@@ -154,15 +159,17 @@ export default function SignupPage() {
             <AuthField label="Full name *" htmlFor="contact_name" error={errors.contact_name}>
               <input id="contact_name" type="text" autoComplete="name" autoCapitalize="words" autoCorrect="off" spellCheck={false}
                 value={contactName} aria-invalid={errors.contact_name !== undefined}
+                aria-describedby={describedBy('contact_name', false, errors.contact_name)}
                 onChange={(e) => { setContactName(e.target.value); edited('contact_name'); }} className={cls.authInput} />
             </AuthField>
             <AuthField label="Phone / WhatsApp *" htmlFor="phone" hint="MakeX Lebanon will contact you on WhatsApp." error={errors.phone}>
               <input id="phone" type="tel" autoComplete="tel" placeholder="+961 3 123 456" value={phone} aria-invalid={errors.phone !== undefined}
+                aria-describedby={describedBy('phone', true, errors.phone)}
                 onChange={(e) => { setPhone(e.target.value); edited('phone'); }} className={cls.authInput} />
             </AuthField>
             <AuthField label="E-mail *" htmlFor="email" error={errors.email}>
               <input id="email" type="email" autoComplete="email" placeholder="name@example.com" value={email}
-                aria-invalid={errors.email !== undefined}
+                aria-invalid={errors.email !== undefined} aria-describedby={describedBy('email', false, errors.email)}
                 onChange={(e) => { setEmail(e.target.value); edited('email'); }} className={cls.authInput} />
             </AuthField>
           </section>
@@ -173,17 +180,19 @@ export default function SignupPage() {
               hint="3 to 32 characters: lowercase letters, digits, dot (.), dash (-) or underscore (_).">
               <input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none" autoCorrect="off"
                 spellCheck={false} value={username} aria-invalid={errors.username !== undefined}
+                aria-describedby={describedBy('username', true, errors.username)}
                 onChange={(e) => { setUsername(e.target.value); edited('username'); }} className={cls.authInput} />
             </AuthField>
             <AuthField label="Password *" htmlFor="password" error={errors.password}
               hint="At least 8 characters. Use a new password, not the one of the MakeX Academy portal or of another site.">
               <PasswordInput id="password" name="password" autoComplete="new-password" value={password}
-                aria-invalid={errors.password !== undefined}
+                aria-invalid={errors.password !== undefined} aria-describedby={describedBy('password', true, errors.password)}
                 onChange={(e) => { setPassword(e.target.value); edited('password'); edited('password_repeat'); }} className={cls.authInput} />
             </AuthField>
             <AuthField label="Type the password again *" htmlFor="password_repeat" error={errors.password_repeat}>
               <PasswordInput id="password_repeat" autoComplete="new-password" value={passwordRepeat}
                 aria-invalid={errors.password_repeat !== undefined}
+                aria-describedby={describedBy('password_repeat', false, errors.password_repeat)}
                 onChange={(e) => { setPasswordRepeat(e.target.value); edited('password_repeat'); }} className={cls.authInput} />
             </AuthField>
           </section>
@@ -191,6 +200,7 @@ export default function SignupPage() {
           <section className="space-y-2">
             <label htmlFor="consent" className={cls.checkRow}>
               <input id="consent" type="checkbox" checked={consent} aria-invalid={errors.consent !== undefined}
+                aria-describedby={describedBy('consent', false, errors.consent)}
                 onChange={(e) => { setConsent(e.target.checked); edited('consent'); }} className={cls.checkbox} />
               <span>{CONSENT}</span>
             </label>

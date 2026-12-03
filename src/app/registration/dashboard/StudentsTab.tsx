@@ -1,7 +1,8 @@
 'use client';
 
 // The school's students, one table per category, with add, edit, "add to another category" and remove while
-// registration is open (design 5.3.6).
+// registration is open (design 5.3.6). On a phone the date of birth, the age and the team sit under the name, so that the
+// table fits the screen with its buttons (UX review 6).
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatDate, formatMoney } from '@/lib/registration/format';
@@ -9,16 +10,19 @@ import { ageOn, categoryLabel, countStudents, sortCategories, sortStudents } fro
 import type { SchoolDashboard, Student, StudentInput } from '@/lib/registration/types';
 import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
-import { CategoryGuide, Modal, Notice, cls } from '../ui';
+import { Modal } from '../Modal';
+import { CategoryGuide, Notice, cls } from '../ui';
 
 type FormTarget = { mode: 'add'; prefill?: Partial<StudentInput> } | { mode: 'edit'; student: Student };
 
 const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[8rem]';
-const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
+const TH_WIDE_ONLY = `${cls.th} hidden sm:table-cell`;
+const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
+const TD_WIDE_ONLY_NOWRAP = `${TD_WIDE_ONLY} whitespace-nowrap`;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export default function StudentsTab({ data, reload, notify, startAdding }: {
-  data: SchoolDashboard; reload: () => Promise<void>; notify: (text: string | null) => void; startAdding: boolean;
+  data: SchoolDashboard; reload: () => Promise<unknown>; notify: (text: string | null) => void; startAdding: boolean;
 }) {
   const router = useRouter();
   const [form, setForm] = useState<(FormTarget & { key: number }) | null>(null);
@@ -116,24 +120,30 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
                 <thead className={cls.thead}>
                   <tr>
                     <th className={cls.th}>Name</th>
-                    <th className={cls.th}>Date of birth</th>
-                    <th className={cls.th}>{`Age on ${formatDate(ref)}`}</th>
-                    <th className={cls.th}>Team</th>
-                    <th className={cls.th}>Parent phone</th>
+                    <th className={TH_WIDE_ONLY}>Date of birth</th>
+                    <th className={TH_WIDE_ONLY}>{`Age on ${formatDate(ref)}`}</th>
+                    <th className={TH_WIDE_ONLY}>Team</th>
+                    <th className={TH_WIDE_ONLY}>Parent phone</th>
                     {open && <th className={cls.thAction}><span className="sr-only">Actions</span></th>}
                   </tr>
                 </thead>
                 <tbody className={cls.tbody}>
                   {rows.map((s) => (
                     <tr key={s.id} className={cls.tr}>
-                      <td className={TD_NAME}>{`${s.first_name} ${s.last_name}`}</td>
-                      <td className={TD_NOWRAP}>{formatDate(s.date_of_birth)}</td>
-                      <td className={TD_NOWRAP}>{ageOn(s.date_of_birth, ref)}</td>
-                      <td className={cls.td}>{s.team_name ?? '—'}</td>
-                      <td className={TD_NOWRAP}>{s.parent_phone ?? '—'}</td>
+                      <td className={TD_NAME}>
+                        {`${s.first_name} ${s.last_name}`}
+                        <div className="mt-0.5 text-xs text-white/60 sm:hidden">
+                          {[formatDate(s.date_of_birth), plural(ageOn(s.date_of_birth, ref), 'year', 'years'), s.team_name ? `Team ${s.team_name}` : '']
+                            .filter((x) => x !== '').join(' · ')}
+                        </div>
+                      </td>
+                      <td className={TD_WIDE_ONLY_NOWRAP}>{formatDate(s.date_of_birth)}</td>
+                      <td className={TD_WIDE_ONLY_NOWRAP}>{ageOn(s.date_of_birth, ref)}</td>
+                      <td className={TD_WIDE_ONLY}>{s.team_name ?? '—'}</td>
+                      <td className={TD_WIDE_ONLY_NOWRAP}>{s.parent_phone ?? '—'}</td>
                       {open && (
                         <td className={cls.tdAction}>
-                          <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:justify-end">
+                          <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-1">
                             <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}>Edit</button>
                             {multi && (
                               <button type="button" className={cls.btnRow} onClick={() => openForm({

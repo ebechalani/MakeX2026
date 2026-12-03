@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDate, formatDateTime, formatMoney, priceText, statementWords, WA, whatsappDigits, whatsappLink } from '@/lib/registration/format';
+import { formatDate, formatDateTime, formatMoney, formatPhone, priceText, statementWords, WA, whatsappDigits, whatsappLink } from '@/lib/registration/format';
 import type { Account, Payment, Statement, WindowState } from '@/lib/registration/types';
 
 function st(p: Partial<Statement>): Statement {
@@ -75,10 +75,11 @@ describe('statementWords: one case per row of 3.7', () => {
   test('balance 0 with 3 unpriced', () => {
     const w = statementWords(st({ due_cents: 10000, verified_cents: 10000, balance_cents: 0, unpriced_students: 3 }), 'USD');
     assert.equal(w.leftNote, 'Paid for the categories with a price');
-    assert.equal(w.totalNote, 'Only categories with a price: + 3 registrations whose price is not set yet');
+    // UX review 23: the old words ("Only categories with a price: + 3 registrations whose price…") read like a formula.
+    assert.equal(w.totalNote, 'Counts only categories with a price. 3 more registrations have no price yet.');
     assert.equal(w.paidInFull, false);
     assert.equal(statementWords(st({ due_cents: 10000, balance_cents: 10000, unpriced_students: 1 }), 'USD').totalNote,
-      'Only categories with a price: + 1 registration whose price is not set yet');
+      'Counts only categories with a price. 1 more registration has no price yet.');
   });
   test('balance 8000 with 5000 pending (otherwise row)', () => {
     const w = statementWords(st({ due_cents: 18000, verified_cents: 10000, pending_cents: 5000, balance_cents: 8000 }), 'USD');
@@ -92,6 +93,18 @@ describe('statementWords: one case per row of 3.7', () => {
   test('more waiting than left to pay: "you will have USD 0.00 left to pay", never a negative amount', () => {
     const w = statementWords(st({ due_cents: 5000, pending_cents: 9000, balance_cents: 5000 }), 'USD');
     assert.equal(w.pendingNote, 'USD 90.00 is not verified yet. When it is verified, you will have USD 0.00 left to pay.');
+  });
+});
+
+describe('formatPhone (UX review 23: a stored phone is shown grouped)', () => {
+  test('Lebanese numbers in groups; local numbers with a leading 0 too; anything else as stored', () => {
+    assert.equal(formatPhone('+9613123456'), '+961 3 123 456');
+    assert.equal(formatPhone('+96171123456'), '+961 71 123 456');
+    assert.equal(formatPhone('+96135550101'), '+961 35 550 101');
+    assert.equal(formatPhone('03123456'), '03 123 456');
+    assert.equal(formatPhone('+33612345678'), '+33612345678');
+    assert.equal(formatPhone('+961123'), '+961123');
+    assert.equal(formatPhone('5550101'), '5550101');
   });
 });
 

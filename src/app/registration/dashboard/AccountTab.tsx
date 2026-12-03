@@ -3,13 +3,13 @@
 // The school's details (read only: MakeX Lebanon changes them) and the password change (design 5.3.8).
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatDateTime } from '@/lib/registration/format';
+import { formatDateTime, formatPhone } from '@/lib/registration/format';
 import { ORG_TYPE_LABELS } from '@/lib/registration/types';
 import type { SchoolDashboard } from '@/lib/registration/types';
 import { validateNewPassword } from '@/lib/registration/validate';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Badge, Field, Notice, cls } from '../ui';
+import { Badge, Field, Notice, cls, describedBy } from '../ui';
 
 type FieldName = 'current_password' | 'new_password' | 'new_password_repeat';
 type Errors = Partial<Record<FieldName, string>>;
@@ -83,7 +83,7 @@ export default function AccountTab({ data, notify }: { data: SchoolDashboard; no
     ['School or club', account.org_name],
     ['Type', ORG_TYPE_LABELS[account.org_type]],
     ['Contact person', account.contact_name],
-    ['Phone / WhatsApp', account.phone],
+    ['Phone / WhatsApp', formatPhone(account.phone)],
     ['E-mail', account.email],
     ['Username', account.username],
     ['Account created', formatDateTime(account.created_at)],
@@ -115,16 +115,18 @@ export default function AccountTab({ data, notify }: { data: SchoolDashboard; no
           <Field label="Current password *" htmlFor="current_password" error={errors.current_password}>
             <PasswordInput id="current_password" autoComplete="current-password" value={current} className={cls.input}
               aria-invalid={errors.current_password !== undefined}
+              aria-describedby={describedBy('current_password', false, errors.current_password)}
               onChange={(e) => { setCurrent(e.target.value); edited('current_password'); }} />
           </Field>
           <Field label="New password *" htmlFor="new_password" hint={NEW_PASSWORD_HINT} error={errors.new_password}>
             <PasswordInput id="new_password" autoComplete="new-password" value={next} className={cls.input}
-              aria-invalid={errors.new_password !== undefined}
+              aria-invalid={errors.new_password !== undefined} aria-describedby={describedBy('new_password', true, errors.new_password)}
               onChange={(e) => { setNext(e.target.value); edited('new_password'); }} />
           </Field>
           <Field label="Type the new password again *" htmlFor="new_password_repeat" error={errors.new_password_repeat}>
             <PasswordInput id="new_password_repeat" autoComplete="new-password" value={repeat} className={cls.input}
               aria-invalid={errors.new_password_repeat !== undefined}
+              aria-describedby={describedBy('new_password_repeat', false, errors.new_password_repeat)}
               onChange={(e) => { setRepeat(e.target.value); edited('new_password_repeat'); }} />
           </Field>
           {formError && <Notice tone="error">{formError}</Notice>}

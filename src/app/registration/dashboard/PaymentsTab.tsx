@@ -1,7 +1,8 @@
 'use client';
 
 // How to pay, the receipt form and the school's payments (design 5.3.7). One receipt is sent at a time: the button
-// stays disabled while an upload runs (near the 20-receipt cap, a second upload at the same time could be refused).
+// and the fields stay disabled while an upload runs (near the 20-receipt cap, a second upload at the same time could be
+// refused). On a phone each payment is a card, so that its status and note are seen without scrolling sideways.
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatDate, formatMoney, statementWords } from '@/lib/registration/format';
@@ -11,7 +12,7 @@ import { validatePaymentFields } from '@/lib/registration/validate';
 import ContactLine from '../ContactLine';
 import CopyButton from '../CopyButton';
 import { api } from '../request';
-import { Badge, Field, Notice, ReceiptLink, cls } from '../ui';
+import { Badge, Field, Notice, ReceiptLink, cls, describedBy } from '../ui';
 import { prepareReceipt } from './prepare-receipt';
 
 type FieldName = 'method' | 'amount' | 'paid_on' | 'reference' | 'receipt';
@@ -50,7 +51,7 @@ function paymentErrors(b: Record<TextField, string>, today: string): Errors {
 }
 
 export default function PaymentsTab({ data, reload, notify }: {
-  data: SchoolDashboard; reload: () => Promise<void>; notify: (text: string | null) => void;
+  data: SchoolDashboard; reload: () => Promise<unknown>; notify: (text: string | null) => void;
 }) {
   const router = useRouter();
   const today = data.window.today;
@@ -147,10 +148,13 @@ export default function PaymentsTab({ data, reload, notify }: {
 
   const s = data.statement;
   const w = s ? statementWords(s, currency) : null;
-  const noPrice = s === null || w === null || data.categories.every((c) => c.price_cents === null)
-    || (s.due_cents === 0 && s.unpriced_students > 0);
+  // Design 3.7: "not set yet" only when nothing is due while registrations wait for a price, as on the Overview
+  // (correctness review 2: a school with no students and no prices set read "not set yet" here and an amount there).
+  const noPrice = s === null || w === null || (s.due_cents === 0 && s.unpriced_students > 0);
   const firstLine = noPrice || w === null ? S.noPrice : `${w.leftLabel}: ${w.left}`;
   const pendingNote = noPrice || w === null ? null : w.pendingNote;
+  // The amount left counts the priced categories only: say so where the amount is chosen (UX review 10).
+  const totalNote = !noPrice && s !== null && w !== null && s.unpriced_students > 0 && s.due_cents > 0 ? w.totalNote : null;
   const details = [
     { title: 'Bank transfer', text: data.settings.bank_details },
     { title: 'OMT', text: data.settings.omt_details },
@@ -166,6 +170,7 @@ export default function PaymentsTab({ data, reload, notify }: {
         <section className={cls.card}>
           <h2 className={cls.h2}>How to pay</h2>
           <p className="mt-2 text-sm text-white/80">{firstLine}</p>
+          {totalNote && <p className={`mt-1 ${cls.muted}`}>{totalNote}</p>}
           {pendingNote && <p className="mt-1 text-sm text-amber-200/80">{pendingNote}</p>}
           {details.length > 0 ? (
             details.map((d) => (
@@ -188,41 +193,47 @@ export default function PaymentsTab({ data, reload, notify }: {
         <section className={cls.card}>
           <h2 className={cls.h2}>Send a payment receipt</h2>
           <form noValidate onSubmit={(e) => void send(e)} className="mt-4 space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="How did you pay? *" htmlFor="method" error={errors.method}>
-                <select id="method" value={method} aria-invalid={errors.method !== undefined}
-                  onChange={(e) => { setMethod(e.target.value); edited('method'); }} className={cls.select}>
-                  <option value="">Select…</option>
-                  {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
-                </select>
-              </Field>
-              <Field label={`Amount (${currency}) *`} htmlFor="amount" error={errors.amount}>
-                <input id="amount" type="text" inputMode="decimal" placeholder="120.00" autoComplete="off" value={amount}
-                  aria-invalid={errors.amount !== undefined}
-                  onChange={(e) => { setAmount(e.target.value); edited('amount'); }} className={cls.input} />
-              </Field>
-              <Field label="Date paid *" htmlFor="paid_on" error={errors.paid_on}>
-                <input id="paid_on" type="date" min="2026-01-01" max={today} value={paidOn} aria-invalid={errors.paid_on !== undefined}
-                  onChange={(e) => { setPaidOn(e.target.value); edited('paid_on'); }} className={cls.input} />
-              </Field>
-              <Field label="Reference" htmlFor="reference" hint="Optional. Transfer number, OMT or Whish reference." error={errors.reference}>
-                <input id="reference" type="text" autoComplete="off" value={reference} aria-invalid={errors.reference !== undefined}
-                  onChange={(e) => { setReference(e.target.value); edited('reference'); }} className={cls.input} />
-              </Field>
-            </div>
-            <Field label="Receipt *" htmlFor="receipt" error={errors.receipt}
-              hint={method === 'cash' ? 'For cash, upload a photo of the receipt MakeX Lebanon gave you.' : 'A photo or a PDF of the receipt (4 MB at most).'}>
-              <input key={fileKey} id="receipt" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
-                aria-invalid={errors.receipt !== undefined}
-                onChange={(e) => { setFile(e.target.files?.[0] ?? null); edited('receipt'); }} className={cls.file} />
-            </Field>
-            {file && (
-              <div className="flex items-center gap-3">
-                {isPhoto
-                  ? previewUrl && <img src={previewUrl} alt="Receipt preview" className="h-16 w-16 rounded-lg border border-white/10 object-cover" />
-                  : <span className="min-w-0 break-all text-sm text-white/70">{file.name}</span>}
+            {/* Disabled while the receipt is sent: the form empties afterwards, so an edit made meanwhile would be lost. */}
+            <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="How did you pay? *" htmlFor="method" error={errors.method}>
+                  <select id="method" value={method} aria-invalid={errors.method !== undefined}
+                    aria-describedby={describedBy('method', false, errors.method)}
+                    onChange={(e) => { setMethod(e.target.value); edited('method'); }} className={cls.select}>
+                    <option value="">Select…</option>
+                    {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
+                  </select>
+                </Field>
+                <Field label={`Amount (${currency}) *`} htmlFor="amount" error={errors.amount}>
+                  <input id="amount" type="text" inputMode="decimal" placeholder="120.00" autoComplete="off" value={amount}
+                    aria-invalid={errors.amount !== undefined} aria-describedby={describedBy('amount', false, errors.amount)}
+                    onChange={(e) => { setAmount(e.target.value); edited('amount'); }} className={cls.input} />
+                </Field>
+                <Field label="Date paid *" htmlFor="paid_on" error={errors.paid_on}>
+                  <input id="paid_on" type="date" min="2026-01-01" max={today} value={paidOn} aria-invalid={errors.paid_on !== undefined}
+                    aria-describedby={describedBy('paid_on', false, errors.paid_on)}
+                    onChange={(e) => { setPaidOn(e.target.value); edited('paid_on'); }} className={cls.input} />
+                </Field>
+                <Field label="Reference" htmlFor="reference" hint="Optional. Transfer number, OMT or Whish reference." error={errors.reference}>
+                  <input id="reference" type="text" autoComplete="off" value={reference} aria-invalid={errors.reference !== undefined}
+                    aria-describedby={describedBy('reference', true, errors.reference)}
+                    onChange={(e) => { setReference(e.target.value); edited('reference'); }} className={cls.input} />
+                </Field>
               </div>
-            )}
+              <Field label="Receipt *" htmlFor="receipt" error={errors.receipt}
+                hint={method === 'cash' ? 'For cash, upload a photo of the receipt MakeX Lebanon gave you.' : 'A photo or a PDF of the receipt (4 MB at most).'}>
+                <input key={fileKey} id="receipt" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
+                  aria-invalid={errors.receipt !== undefined} aria-describedby={describedBy('receipt', true, errors.receipt)}
+                  onChange={(e) => { setFile(e.target.files?.[0] ?? null); edited('receipt'); }} className={cls.file} />
+              </Field>
+              {file && (
+                <div className="flex items-center gap-3">
+                  {isPhoto
+                    ? previewUrl && <img src={previewUrl} alt="Receipt preview" className="h-16 w-16 rounded-lg border border-white/10 object-cover" />
+                    : <span className="min-w-0 break-all text-sm text-white/70">{file.name}</span>}
+                </div>
+              )}
+            </fieldset>
             {formError && <Notice tone="error">{formError}</Notice>}
             <button type="submit" disabled={busy} className={cls.btnPrimary}>{busy ? 'Sending…' : 'Send receipt'}</button>
           </form>
@@ -236,36 +247,61 @@ export default function PaymentsTab({ data, reload, notify }: {
             <p className="text-sm text-white/60">No payment receipts sent yet.</p>
           </div>
         ) : (
-          <div className={cls.tableWrap}>
-            <table className={cls.table}>
-              <thead className={cls.thead}>
-                <tr>
-                  <th className={cls.th}>Date paid</th>
-                  <th className={cls.th}>Method</th>
-                  <th className={TH_NUM}>Amount</th>
-                  <th className={cls.th}>Reference</th>
-                  <th className={cls.th}>Status</th>
-                  <th className={cls.th}>Note</th>
-                  <th className={cls.thAction}>Receipt</th>
-                </tr>
-              </thead>
-              <tbody className={cls.tbody}>
-                {payments.map((p) => (
-                  <tr key={p.id} className={cls.tr}>
-                    <td className={TD_NOWRAP}>{formatDate(p.paid_on)}</td>
-                    <td className={TD_NOWRAP}>{PAYMENT_METHOD_LABELS[p.method]}</td>
-                    <td className={TD_NUM_TOP}>{formatMoney(p.amount_cents, currency)}</td>
-                    <td className={cls.td}>{p.reference === '' ? '—' : p.reference}</td>
-                    <td className={cls.td}><Badge status={p.status} kind="payment" /></td>
-                    <td className={p.review_note ? TD_NOTE : cls.td}>{p.review_note ?? '—'}</td>
-                    <td className={cls.tdAction}>
-                      <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
-                    </td>
+          <>
+            {/* Phones: one card per payment, the status and the amount first. */}
+            <ul className="space-y-3 sm:hidden">
+              {payments.map((p) => (
+                <li key={p.id} className={cls.card}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge status={p.status} kind="payment" />
+                    <span className="font-semibold tabular-nums text-white">{formatMoney(p.amount_cents, currency)}</span>
+                  </div>
+                  <p className="mt-2 break-words text-sm text-white/70">
+                    {[formatDate(p.paid_on), PAYMENT_METHOD_LABELS[p.method], p.reference].filter((x) => x !== '').join(' · ')}
+                  </p>
+                  {p.review_note && (
+                    <p className={`mt-2 break-words text-sm ${p.status === 'rejected' ? 'text-red-300' : 'text-white/80'}`}>
+                      {`Note: ${p.review_note}`}
+                    </p>
+                  )}
+                  <div className="mt-3">
+                    <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className={`${cls.tableWrap} hidden sm:block`}>
+              <table className={cls.table}>
+                <thead className={cls.thead}>
+                  <tr>
+                    <th className={cls.th}>Date paid</th>
+                    <th className={cls.th}>Method</th>
+                    <th className={TH_NUM}>Amount</th>
+                    <th className={cls.th}>Reference</th>
+                    <th className={cls.th}>Status</th>
+                    <th className={cls.th}>Note</th>
+                    <th className={cls.th}>Receipt</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className={cls.tbody}>
+                  {payments.map((p) => (
+                    <tr key={p.id} className={cls.tr}>
+                      <td className={TD_NOWRAP}>{formatDate(p.paid_on)}</td>
+                      <td className={TD_NOWRAP}>{PAYMENT_METHOD_LABELS[p.method]}</td>
+                      <td className={TD_NUM_TOP}>{formatMoney(p.amount_cents, currency)}</td>
+                      <td className={cls.td}>{p.reference === '' ? '—' : p.reference}</td>
+                      <td className={cls.td}><Badge status={p.status} kind="payment" /></td>
+                      <td className={p.review_note ? TD_NOTE : cls.td}>{p.review_note ?? '—'}</td>
+                      {/* A link, not a row action: a plain last column, never over the status and the note. */}
+                      <td className={TD_NOWRAP}>
+                        <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
         {anyRejected && <p className="text-sm text-white/60">{S.rejectedHint}</p>}
       </section>

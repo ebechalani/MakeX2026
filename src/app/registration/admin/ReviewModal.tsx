@@ -3,14 +3,15 @@
 // The organiser's review of one payment (design 5.4, Payments): the receipt, the details, the school's account and the
 // look-alike payments, then verify, or reject with a note. After a decision the WhatsApp text is built from the fresh
 // overview, so "Left to pay" counts this payment; with "Open the next payment" ticked, the next one opens here.
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { WA, formatDate, formatDateTime, formatMoney, statementWords } from '@/lib/registration/format';
 import { paymentLookalikes } from '@/lib/registration/logic';
 import { PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/registration/types';
 import type { AdminOverview, Payment } from '@/lib/registration/types';
 import { validateReview } from '@/lib/registration/validate';
 import { api } from '../request';
-import { Badge, Field, Modal, Notice, WhatsAppButton, cls } from '../ui';
+import { Modal } from '../Modal';
+import { Badge, Field, Notice, WhatsAppButton, cls, describedBy } from '../ui';
 import type { AdminNotice } from './page';
 
 /** The receipt route of the organiser (a 303 to a short-lived link). */
@@ -38,6 +39,17 @@ export function paymentMessage(p: Payment, data: AdminOverview): { phone: string
   return statement ? { phone: a.phone, text: WA.paymentVerified(a, p, currency, statement) } : null;
 }
 
+/**
+ * The note as it is sent (lead decision C8 refuses a hidden character in the note, and a line break or a tab is one):
+ * line breaks and tabs become spaces, since the note is shown on one line. When a rejected payment is verified with its
+ * rejection note left as it was, the note is dropped, so that the school does not read the old reason on a verified payment.
+ */
+export function noteToSend(payment: Pick<Payment, 'status' | 'review_note'>, status: 'verified' | 'rejected', note: string): string {
+  const oneLine = note.replace(/[\r\n\t]+/g, ' ');
+  const unchanged = payment.review_note !== null && oneLine.trim() === payment.review_note;
+  return status === 'verified' && payment.status === 'rejected' && unchanged ? '' : oneLine;
+}
+
 const DT = 'text-xs font-medium text-white/50';
 const DD = 'text-sm text-white break-words';
 
@@ -51,17 +63,12 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
   onShowNext: (paymentId: string, previous: AdminNotice) => void;
   onClose: () => void;
 }) {
-  const [note, setNote] = useState('');
+  // "Change decision" starts from the stored note, so that a rejection note can be corrected without typing it again.
+  const [note, setNote] = useState(() => data.payments.find((x) => x.id === paymentId)?.review_note ?? '');
   const [noteError, setNoteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [openNext, setOpenNext] = useState(true);
   const [busy, setBusy] = useState<'verified' | 'rejected' | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  // The Modal has no focus trap: put the focus inside it, so that Tab and Escape work from the start.
-  useEffect(() => {
-    rootRef.current?.focus({ preventScroll: true });
-  }, []);
 
   const p = data.payments.find((x) => x.id === paymentId);
   if (!p) {
@@ -90,7 +97,8 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
   async function decide(status: 'verified' | 'rejected') {
     if (busy) return;
     setFormError(null);
-    const checked = validateReview({ status, note });
+    const sentNote = noteToSend(payment, status, note);
+    const checked = validateReview({ status, note: sentNote });
     if (!checked.ok) {
       if (checked.field === 'note') setNoteError(checked.error);
       else setFormError(checked.error);
@@ -99,7 +107,7 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
     setNoteError(null);
     setBusy(status);
     const r = await api<{ payment: Payment }>(`/api/registration/admin/payments/${payment.id}`, {
-      method: 'PATCH', json: { status, note },
+      method: 'PATCH', json: { status, note: sentNote },
     });
     if (!r.ok) {
       setBusy(null);
@@ -127,7 +135,7 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
 
   return (
     <Modal title={`Payment of ${org}`} onClose={onClose} wide>
-      <div ref={rootRef} tabIndex={-1} className="space-y-5 outline-none">
+      <div className="space-y-5">
         {previous && (
           <Notice tone="success">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -142,7 +150,15 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
             {payment.receipt_type === 'application/pdf' ? (
               <a href={href} target="_blank" rel="noopener noreferrer" className={`${cls.btnSecondary} inline-block`}>Open the PDF</a>
             ) : (
-              <img src={href} alt="Receipt" className="w-full max-h-[60vh] object-contain rounded-lg" />
+              <>
+                {/* Small print must be readable: the picture and the button open the full-size receipt in a new tab. */}
+                <a href={href} target="_blank" rel="noopener noreferrer" className="block cursor-zoom-in">
+                  <img src={href} alt="Receipt (opens full size in a new tab)" className="w-full max-h-[60vh] object-contain rounded-lg" />
+                </a>
+                <a href={href} target="_blank" rel="noopener noreferrer" className={`${cls.btnSecondary} mt-2 inline-block`}>
+                  Open the receipt in a new tab
+                </a>
+              </>
             )}
           </div>
 
@@ -176,9 +192,10 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
               </div>
             )}
 
-            <Field label="Note (shown to the school; required to reject)" htmlFor="note" error={noteError ?? undefined}>
+            <Field label="Note (shown to the school; required to reject)" htmlFor="note" error={noteError ?? undefined}
+              hint={payment.status === 'rejected' ? 'Verifying removes this rejection note unless you change it.' : undefined}>
               <textarea id="note" rows={3} value={note} aria-invalid={noteError !== null}
-                aria-describedby={noteError ? 'note-error' : undefined}
+                aria-describedby={describedBy('note', payment.status === 'rejected', noteError)}
                 placeholder={`Example: the receipt shows ${formatMoney(100000, currency)}. Please send it again with this amount.`}
                 onChange={(e) => { setNote(e.target.value); setNoteError(null); }} className={cls.textarea} />
             </Field>

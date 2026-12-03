@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { formatDate } from '@/lib/registration/format';
 import type { SchoolDashboard, WindowState } from '@/lib/registration/types';
 import { api } from '../request';
-import { Notice, PageHeader, Tabs, cls } from '../ui';
+import { Notice, PageHeader, TabPanel, Tabs, cls } from '../ui';
 import AccountTab from './AccountTab';
 import OverviewTab from './OverviewTab';
 import PaymentsTab from './PaymentsTab';
@@ -15,6 +15,7 @@ import StatusScreen from './StatusScreen';
 import StudentsTab from './StudentsTab';
 
 type Tab = 'overview' | 'students' | 'payments' | 'account';
+const LOGOUT_FAILED = 'You are still logged in: the log-out did not reach the server. Check your connection and try again.';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' }, { id: 'students', label: 'Students' }, { id: 'payments', label: 'Payments' },
   { id: 'account', label: 'Account' },
@@ -40,32 +41,58 @@ export default function DashboardPage() {
   const [tab, setTab] = useState<Tab>('overview');
   const [notice, setNotice] = useState<string | null>(null);
   const [startAdding, setStartAdding] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const loadedOnce = useRef(false);
+  const noticeRef = useRef<HTMLDivElement>(null);
 
   // GET the dashboard. A 401 before any data means "not logged in"; after, the session ended (7 days, a reset by
-  // the organiser, a password change on another device).
-  const reload = useCallback(async () => {
+  // the organiser, a password change on another device). Resolves to true when the dashboard was loaded.
+  const reload = useCallback(async (): Promise<boolean> => {
     const r = await api<SchoolDashboard>('/api/registration/school');
     if (r.ok) {
       loadedOnce.current = true;
       setData(r.data);
       setLoadError(null);
-      return;
+      return true;
     }
     if (r.status === 401) {
       router.replace(loadedOnce.current ? '/registration/login?expired=1' : '/registration/login');
-      return;
+      return false;
     }
     setLoadError(r.error);
+    return false;
   }, [router]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
 
-  const logout = useCallback(async () => {
-    await api<{ ok: true }>('/api/registration/logout', { method: 'POST', json: {} });
+  // A page restored from the back/forward cache shows what it showed when the person left. Ask the server again, so that
+  // a session that ended meanwhile (log-out in another tab, a reset by the organiser, expiry) clears the screen.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void reload();
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, [reload]);
+
+  // The notice sits under the tabs, often far above the button that was pressed: bring it into view.
+  useEffect(() => {
+    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [notice]);
+
+  // The cookie is HttpOnly: only the server's answer can remove it. When the log-out fails, ask the server whether the
+  // session still works before leaving the page, and say so when it does (a shared computer must not stay logged in).
+  const logout = useCallback(async (): Promise<boolean> => {
+    setLogoutError(null);
+    const r = await api<{ ok: true }>('/api/registration/logout', { method: 'POST', json: {} });
+    if (!r.ok && (await api<SchoolDashboard>('/api/registration/school')).status !== 401) {
+      setLogoutError(LOGOUT_FAILED);
+      return false;
+    }
     router.replace('/registration/login');
+    return true;
   }, [router]);
 
   async function retry() {
@@ -94,7 +121,9 @@ export default function DashboardPage() {
     );
   }
 
-  if (data.account.status !== 'approved') return <StatusScreen data={data} onReload={reload} onLogout={logout} />;
+  if (data.account.status !== 'approved') {
+    return <StatusScreen data={data} onReload={reload} onLogout={logout} loadError={loadError} logoutError={logoutError} />;
+  }
 
   const banner = windowNotice(data.window, data.settings.contact_details.trim());
   const changeTab = (t: Tab) => {
@@ -117,18 +146,25 @@ export default function DashboardPage() {
           )}
         />
         <div className="space-y-4">
+          {logoutError && <Notice tone="error">{logoutError}</Notice>}
           {errorBox}
           {banner && <Notice tone={banner.tone}><span className="whitespace-pre-line">{banner.text}</span></Notice>}
-          <Tabs tabs={TABS} active={tab} onChange={changeTab} variant="underline" />
-          {notice && <Notice tone="success">{notice}</Notice>}
-          <div className="pt-2">
+          <div>
+            <Tabs name="school" label="Your registration" tabs={TABS} active={tab} onChange={changeTab} variant="underline" />
+            {/* Always on the page, so that a screen reader reads each new notice. */}
+            <div ref={noticeRef} role="status" aria-live="polite" className="scroll-mt-4">
+              {notice && <div className="mt-4"><Notice tone="success" live={false}>{notice}</Notice></div>}
+            </div>
+          </div>
+          <TabPanel name="school" active={tab} className="pt-2">
             {tab === 'overview' && (
-              <OverviewTab data={data} onAddFirst={() => { changeTab('students'); setStartAdding(true); }} />
+              <OverviewTab data={data} onAddFirst={() => { changeTab('students'); setStartAdding(true); }}
+                onShowPayments={() => changeTab('payments')} />
             )}
             {tab === 'students' && <StudentsTab data={data} reload={reload} notify={setNotice} startAdding={startAdding} />}
             {tab === 'payments' && <PaymentsTab data={data} reload={reload} notify={setNotice} />}
             {tab === 'account' && <AccountTab data={data} notify={setNotice} />}
-          </div>
+          </TabPanel>
         </div>
       </div>
     </main>

@@ -11,7 +11,7 @@ import {
 import type { Account, Category, Settings, Student, StudentInput } from '@/lib/registration/types';
 import { validateStudent } from '@/lib/registration/validate';
 import type { ApiResult } from './request';
-import { Field, Notice, cls } from './ui';
+import { Field, Notice, cls, describedBy } from './ui';
 
 export interface StudentFormProps {
   mode: 'add' | 'edit';
@@ -38,7 +38,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const CHOOSE_ACCOUNT = 'Choose the school or club.';
 const HINT_GOOD = 'text-emerald-300 text-xs mt-1';
 const HINT_BAD = 'text-red-400 text-xs mt-1';
-const SMALL_LABEL = 'block text-white/40 text-xs mb-1';
+const SMALL_LABEL = 'block text-white/60 text-xs mb-1';
 
 /** Values that pass validateStudent. They stand in for a wrong field, so that one check finds every wrong field. */
 const VALID: Record<StudentField, string> = {
@@ -94,10 +94,12 @@ export default function StudentForm(props: StudentFormProps) {
     () => sortCategories(categories.filter((c) => organiser || c.active || c.id === initial?.category_id)),
     [categories, organiser, initial?.category_id],
   );
-  const sortedAccounts = useMemo(
-    () => [...(accounts ?? [])].sort((a, b) => a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' })),
-    [accounts],
-  );
+  // Two accounts with the same name are told apart by their username (as in the organiser's school filter; WP4 report).
+  const sortedAccounts = useMemo(() => {
+    const list = [...(accounts ?? [])].sort((a, b) => a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }));
+    const twin = (a: Account) => list.some((o) => o.id !== a.id && o.org_name.toLowerCase() === a.org_name.toLowerCase());
+    return list.map((a) => ({ id: a.id, label: twin(a) ? `${a.org_name} (${a.username})` : a.org_name }));
+  }, [accounts]);
   // The students of the school this form is about (the organiser's list holds every school).
   const ownerId = pickAccount ? accountId : initial?.account_id;
   const own = useMemo(
@@ -116,12 +118,15 @@ export default function StudentForm(props: StudentFormProps) {
     return `${categoryLabel(c)} · ${price}${organiser && !c.active ? ' (closed to schools)' : ''}`;
   };
 
-  // The age rule, live, once a valid date of birth and a category are chosen.
+  // The age rule, live, once a valid date of birth and a category are chosen. Design 3.2: a change is checked again only
+  // when the date of birth or the category changed, as the server does (correctness review 1: an edit of the team name
+  // showed a refusal that the server does not apply, for example after the organiser narrowed an age range).
   const dob = dateFromParts(day, month, year);
   const maxDob = today < ref ? today : ref;
   const category = offered.find((c) => c.id === categoryId) ?? null;
+  const ruleRuns = mode === 'add' || initial === undefined || dob !== initial.date_of_birth || categoryId !== initial.category_id;
   let live: { ok: boolean; text: string } | null = null;
-  if (dob !== null && dob >= '1920-01-01' && dob <= maxDob && category) {
+  if (ruleRuns && dob !== null && dob >= '1920-01-01' && dob <= maxDob && category) {
     const e = checkEligibility({ first_name: firstName, last_name: lastName, date_of_birth: dob }, category, ref);
     if (e.ok) {
       live = { ok: true, text: `Born ${formatDate(dob)}: ${e.age} ${e.age === 1 ? 'year' : 'years'} old on ${formatDate(ref)}. Fits ${categoryLabel(category)}.` };
@@ -160,6 +165,14 @@ export default function StudentForm(props: StudentFormProps) {
       setErrors(found);
       setLookalike(null);
       focusField(firstWrong);
+      return;
+    }
+    // The live hint under Category already refuses this age and lists the categories that fit: it stays the one message,
+    // with no request whose answer would repeat it under the date of birth (UX review 13).
+    if (live && !live.ok) {
+      setErrors({});
+      setLookalike(null);
+      focusField('category_id');
       return;
     }
     const checked = validateStudent(raw, ctx);
@@ -210,7 +223,7 @@ export default function StudentForm(props: StudentFormProps) {
     setTeam('');
     setParentPhone('');
     // The success line sits at the top of the form: show it, and put the cursor in First name for the next student.
-    formRef.current?.closest('[role="dialog"]')?.scrollTo({ top: 0 });
+    formRef.current?.closest('dialog')?.scrollTo({ top: 0 });
     firstRef.current?.focus({ preventScroll: true });
   }
 
@@ -219,6 +232,8 @@ export default function StudentForm(props: StudentFormProps) {
     return c ? categoryLabel(c) : 'another category';
   };
 
+  const dobDescribedBy = errors.date_of_birth ? 'date_of_birth-error' : undefined;
+
   return (
     <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
       {success && <Notice tone="success">{success}</Notice>}
@@ -226,9 +241,10 @@ export default function StudentForm(props: StudentFormProps) {
       {pickAccount && (
         <Field label="School or club *" htmlFor="account_id" error={errors.account_id}>
           <select id="account_id" autoFocus value={accountId} aria-invalid={errors.account_id !== undefined}
+            aria-describedby={describedBy('account_id', false, errors.account_id)}
             onChange={(e) => { setAccountId(e.target.value); edited('account_id'); }} className={cls.select}>
             <option value="">Select…</option>
-            {sortedAccounts.map((a) => <option key={a.id} value={a.id}>{a.org_name}</option>)}
+            {sortedAccounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
           </select>
         </Field>
       )}
@@ -237,11 +253,12 @@ export default function StudentForm(props: StudentFormProps) {
         <Field label="First name *" htmlFor="first_name" error={errors.first_name}>
           <input ref={firstRef} id="first_name" type="text" autoFocus={!pickAccount && !prefill} autoComplete="off"
             autoCapitalize="words" autoCorrect="off" spellCheck={false} value={firstName} aria-invalid={errors.first_name !== undefined}
+            aria-describedby={describedBy('first_name', false, errors.first_name)}
             onChange={(e) => { setFirstName(e.target.value); edited('first_name'); }} className={cls.input} />
         </Field>
         <Field label="Last name *" htmlFor="last_name" error={errors.last_name}>
           <input id="last_name" type="text" autoComplete="off" autoCapitalize="words" autoCorrect="off" spellCheck={false}
-            value={lastName} aria-invalid={errors.last_name !== undefined}
+            value={lastName} aria-invalid={errors.last_name !== undefined} aria-describedby={describedBy('last_name', false, errors.last_name)}
             onChange={(e) => { setLastName(e.target.value); edited('last_name'); }} className={cls.input} />
         </Field>
       </div>
@@ -252,12 +269,12 @@ export default function StudentForm(props: StudentFormProps) {
           <div>
             <label htmlFor="dob_day" className={SMALL_LABEL}>Day</label>
             <input id="dob_day" type="text" inputMode="numeric" maxLength={2} placeholder="DD" autoComplete="off" value={day}
-              aria-invalid={errors.date_of_birth !== undefined}
+              aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
               onChange={(e) => { setDay(e.target.value); edited('date_of_birth'); }} className={cls.input} />
           </div>
           <div>
             <label htmlFor="dob_month" className={SMALL_LABEL}>Month</label>
-            <select id="dob_month" value={month} aria-invalid={errors.date_of_birth !== undefined}
+            <select id="dob_month" value={month} aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
               onChange={(e) => { setMonth(e.target.value); edited('date_of_birth'); }} className={cls.select}>
               <option value="">Month…</option>
               {MONTHS.map((name, i) => <option key={name} value={String(i + 1)}>{name}</option>)}
@@ -266,7 +283,7 @@ export default function StudentForm(props: StudentFormProps) {
           <div>
             <label htmlFor="dob_year" className={SMALL_LABEL}>Year</label>
             <input id="dob_year" type="text" inputMode="numeric" maxLength={4} placeholder="YYYY" autoComplete="off" value={year}
-              aria-invalid={errors.date_of_birth !== undefined}
+              aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
               onChange={(e) => { setYear(e.target.value); edited('date_of_birth'); }} className={cls.input} />
           </div>
         </div>
@@ -276,17 +293,20 @@ export default function StudentForm(props: StudentFormProps) {
       <Field label="Category *" htmlFor="category_id" error={errors.category_id}
         hint={settings.allow_multi_category ? undefined : 'A student can be registered in one category only.'}>
         <select id="category_id" autoFocus={!pickAccount && prefill !== undefined} value={categoryId}
-          aria-invalid={errors.category_id !== undefined}
+          aria-invalid={errors.category_id !== undefined || (live !== null && !live.ok)}
+          aria-describedby={[describedBy('category_id', !settings.allow_multi_category, errors.category_id), live ? 'category_id-live' : '']
+            .filter((x) => x).join(' ') || undefined}
           onChange={(e) => { setCategoryId(e.target.value); edited('category_id', 'date_of_birth'); }} className={cls.select}>
           <option value="">Select…</option>
           {offered.map((c) => <option key={c.id} value={c.id}>{optionText(c)}</option>)}
         </select>
-        {live && <p role="status" className={live.ok ? HINT_GOOD : HINT_BAD}>{live.text}</p>}
+        {live && <p id="category_id-live" role="status" className={live.ok ? HINT_GOOD : HINT_BAD}>{live.text}</p>}
       </Field>
 
       <Field label="Team name" htmlFor="team_name" hint="Optional. Students with the same team name are grouped in one team."
         error={errors.team_name}>
         <input id="team_name" type="text" list="team-names" autoComplete="off" value={team} aria-invalid={errors.team_name !== undefined}
+          aria-describedby={describedBy('team_name', true, errors.team_name)}
           onChange={(e) => { setTeam(e.target.value); edited('team_name'); }} className={cls.input} />
         <datalist id="team-names">
           {teams.map((t) => <option key={t} value={t} />)}
@@ -296,6 +316,7 @@ export default function StudentForm(props: StudentFormProps) {
       <Field label="Parent or guardian phone" htmlFor="parent_phone" hint="Optional. Example: +961 3 123 456."
         error={errors.parent_phone}>
         <input id="parent_phone" type="tel" autoComplete="off" value={parentPhone} aria-invalid={errors.parent_phone !== undefined}
+          aria-describedby={describedBy('parent_phone', true, errors.parent_phone)}
           onChange={(e) => { setParentPhone(e.target.value); edited('parent_phone'); }} className={cls.input} />
       </Field>
 

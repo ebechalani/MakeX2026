@@ -14,6 +14,23 @@ const TD_NUM_TOP = 'px-3 py-2.5 text-white/80 text-right tabular-nums whitespace
 const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold';
 const TD_TOTAL_NUM = 'px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap';
 
+/**
+ * What the schools that owe money still owe, and what the schools that paid too much overpaid, never netted against each
+ * other: one school's overpayment is not money that another school paid (UX review 5, correctness review 3; design 5.4
+ * showed the netted balance of all schools). data.schools holds every account with a student or a payment. A school whose
+ * categories have no price yet (3.7: due 0 with unpriced registrations) neither owes nor overpaid: its row reads "—".
+ */
+export function owedAndOverpaid(data: Pick<AdminOverview, 'schools'>): { owed: number; overpaid: number } {
+  let owed = 0;
+  let overpaid = 0;
+  for (const { statement } of data.schools) {
+    if (statement.due_cents === 0 && statement.unpriced_students > 0) continue;
+    if (statement.balance_cents > 0) owed += statement.balance_cents;
+    else overpaid -= statement.balance_cents;
+  }
+  return { owed, overpaid };
+}
+
 const byName = (a: Account, b: Account) =>
   a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -25,6 +42,8 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
   const n = totals.students;
   const c = countStudents(data.students);
   const noPriceYet = totals.due_cents === 0 && totals.unpriced_students > 0;
+  const { owed, overpaid } = owedAndOverpaid(data);
+  const overpaidNote = overpaid > 0 ? `Overpaid by some schools: ${money(overpaid)}` : undefined;
   const k = totals.unpriced_categories;
   const m = totals.unpriced_students;
   const win = data.window;
@@ -46,7 +65,8 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
         <Stat label="Total due" value={tw.total} note={tw.totalNote ?? undefined} />
         <Stat label="Verified" value={money(totals.verified_cents)} tone="good" />
         <Stat label="Not verified yet" value={money(totals.pending_cents)} tone="wait" />
-        <Stat label={tw.leftLabel === 'Overpaid' ? 'Overpaid' : 'Still to receive'} value={tw.left} tone="due" />
+        <Stat label="Still to receive" value={noPriceYet ? tw.left : money(owed)} tone="due"
+          note={noPriceYet ? [tw.leftNote, overpaidNote].filter(Boolean).join('\n') : overpaidNote} />
       </div>
 
       {m > 0 && (
@@ -128,7 +148,7 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
                       <td className={TD_NUM_TOP}>
                         <div>{overpaid ? `Overpaid ${sw.left}` : sw.left}</div>
                         {/* The overpaid note speaks to the school ("You paid…"); "Overpaid" above already says it. */}
-                        {sw.leftNote && !overpaid && <div className="text-xs text-white/40">{sw.leftNote}</div>}
+                        {sw.leftNote && !overpaid && <div className="text-xs text-white/60">{sw.leftNote}</div>}
                       </td>
                     </tr>
                   );

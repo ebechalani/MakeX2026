@@ -1,8 +1,9 @@
 'use client';
 
 // The settings (design 5.4, Settings): one form, every field sent with the organiser password (route 18). After a save
-// the form shows the settings as the server stored them (cleaned text, currency in capitals).
-import { useState, type FormEvent } from 'react';
+// the form shows the settings as the server stored them (cleaned text, currency in capitals). The form's values live in
+// the page (the `draft`), so that edits not saved yet survive a visit to another tab (UX review 16).
+import { useState, type Dispatch, type FormEvent, type SetStateAction } from 'react';
 import { CURRENCIES } from '@/lib/registration/types';
 import type { Settings } from '@/lib/registration/types';
 import { validateAdminConfirm, validateSettings } from '@/lib/registration/validate';
@@ -14,10 +15,12 @@ import type { AdminTabProps } from './page';
 type FieldName = 'contact_details' | 'registration_open' | 'closing_date' | 'reference_date' | 'currency'
   | 'allow_multi_category' | 'bank_details' | 'omt_details' | 'whish_details' | 'admin_password';
 type Errors = Partial<Record<FieldName, string>>;
-type Form = {
+/** The values of the settings form, as typed. */
+export type SettingsForm = {
   contact_details: string; registration_open: boolean; closing_date: string; reference_date: string; currency: string;
   allow_multi_category: boolean; bank_details: string; omt_details: string; whish_details: string;
 };
+type Form = SettingsForm;
 
 const FIELDS: readonly FieldName[] = ['contact_details', 'registration_open', 'closing_date', 'reference_date', 'currency',
   'allow_multi_category', 'bank_details', 'omt_details', 'whish_details', 'admin_password'];
@@ -48,8 +51,11 @@ function fieldErrors(form: Form): Errors {
   return out;
 }
 
-export default function SettingsTab({ data, reload, notify }: AdminTabProps) {
-  const [form, setForm] = useState<Form>(() => formOf(data.settings));
+export default function SettingsTab({ data, reload, notify, draft, onDraft }: AdminTabProps & {
+  draft: SettingsForm | null;                                       // null: the form shows the stored settings
+  onDraft: Dispatch<SetStateAction<SettingsForm | null>>;
+}) {
+  const form = draft ?? formOf(data.settings);
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -58,7 +64,7 @@ export default function SettingsTab({ data, reload, notify }: AdminTabProps) {
   const currencyLocked = data.categories.some((c) => c.price_cents !== null) || data.payments.length > 0;
 
   function set<K extends keyof Form>(key: K, value: Form[K]) {
-    setForm((old) => ({ ...old, [key]: value }));
+    onDraft((old) => ({ ...(old ?? formOf(data.settings)), [key]: value }));
     if (errors[key] !== undefined) {
       setErrors((old) => {
         const next: Errors = { ...old };
@@ -103,10 +109,12 @@ export default function SettingsTab({ data, reload, notify }: AdminTabProps) {
       return;
     }
     setPassword('');
-    setForm(formOf(r.data.settings));
+    const saved = formOf(r.data.settings);
+    onDraft(saved);
     notify({ text: 'Settings saved.' });
     window.scrollTo({ top: 0, behavior: 'smooth' }); // the notice is under the tabs
-    void reload();
+    // Then the form follows the stored settings again, unless the organiser has started typing meanwhile.
+    if (await reload()) onDraft((d) => (d === saved ? null : d));
   }
 
   const describedBy = (f: FieldName, hint: boolean) =>

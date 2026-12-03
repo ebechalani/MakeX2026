@@ -8,11 +8,11 @@ import Link from 'next/link';
 import type { AdminOverview } from '@/lib/registration/types';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Notice, PageHeader, Tabs, WhatsAppButton, cls } from '../ui';
-import AccountsTab from './AccountsTab';
+import { Notice, PageHeader, TabPanel, Tabs, WhatsAppButton, cls } from '../ui';
+import AccountsTab, { firstAccountsView, type AccountsView } from './AccountsTab';
 import CategoriesTab from './CategoriesTab';
 import PaymentsTab from './PaymentsTab';
-import SettingsTab from './SettingsTab';
+import SettingsTab, { type SettingsForm } from './SettingsTab';
 import StudentsTab from './StudentsTab';
 import SummaryTab from './SummaryTab';
 
@@ -31,6 +31,7 @@ type Stage = 'loading' | 'login' | 'error' | 'dashboard';
 
 const OVERVIEW = '/api/registration/admin/overview';
 const GENERIC = 'Something went wrong. Please try again.';
+const LOGOUT_FAILED = 'You are still logged in: the log-out did not reach the server. Check your connection and try again.';
 
 /** The organiser log-in (route 12). Its errors are the server's sentences. */
 function LoginCard({ expired, onLoggedIn }: { expired: boolean; onLoggedIn: () => Promise<AdminOverview | null> }) {
@@ -94,7 +95,12 @@ export default function OrganiserPage() {
   const [tab, setTab] = useState<Tab>('summary');
   const [notice, setNotice] = useState<AdminNotice | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // What a tab shows that must survive a visit to another tab: the Accounts filter and search (UX review 17) and the
+  // Settings form not saved yet (UX review 16). Both are forgotten at log-out.
+  const [accountsView, setAccountsView] = useState<AccountsView | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<SettingsForm | null>(null);
   const shownOnce = useRef(false);
+  const noticeRef = useRef<HTMLDivElement>(null);
 
   // GET the overview. A 401 clears the data, so that nothing of the schools stays on screen behind the log-in card.
   const reload = useCallback(async (): Promise<AdminOverview | null> => {
@@ -102,6 +108,7 @@ export default function OrganiserPage() {
     if (r.ok) {
       shownOnce.current = true;
       setData(r.data);
+      setAccountsView((v) => v ?? firstAccountsView(r.data));
       setLoadError(null);
       setExpired(false);
       setStage('dashboard');
@@ -124,6 +131,21 @@ export default function OrganiserPage() {
     void reload();
   }, [reload]);
 
+  // A page restored from the back/forward cache shows what it showed when the organiser left. Ask the server again, so
+  // that a session that ended meanwhile (log-out in another tab, expiry, a new organiser password) clears the screen.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void reload();
+    };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, [reload]);
+
+  // The notice sits under the tabs, often far above the button that was pressed: bring it into view.
+  useEffect(() => {
+    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [notice]);
+
   async function refresh() {
     setRefreshing(true);
     try {
@@ -133,10 +155,12 @@ export default function OrganiserPage() {
     }
   }
 
+  // The cookie is HttpOnly: only the server's answer can remove it. When the log-out fails, ask the server whether the
+  // session still works, and say so when it does (a shared computer must not stay logged in).
   async function logout() {
     const r = await api<{ ok: true }>('/api/registration/admin/logout', { method: 'POST', json: {} });
-    if (!r.ok) {
-      setLoadError(r.error);
+    if (!r.ok && (await api<AdminOverview>(OVERVIEW)).status !== 401) {
+      setLoadError(LOGOUT_FAILED);
       return;
     }
     shownOnce.current = false;
@@ -145,6 +169,8 @@ export default function OrganiserPage() {
     setLoadError(null);
     setExpired(false);
     setTab('summary');
+    setAccountsView(null);
+    setSettingsDraft(null);
     setStage('login');
   }
 
@@ -203,27 +229,36 @@ export default function OrganiserPage() {
         />
         <div className="space-y-4">
           {loadError && <Notice tone="error">{loadError}</Notice>}
-          <Tabs tabs={tabs} active={tab} onChange={changeTab} variant="pills" />
-          {notice && (
-            <Notice tone="success">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <span className="min-w-0 break-words">{notice.text}</span>
-                {notice.phone && notice.whatsapp && <WhatsAppButton phone={notice.phone} text={notice.whatsapp} />}
-                <button type="button" onClick={() => setNotice(null)}
-                  className="ml-auto text-xs font-semibold text-emerald-200/80 underline underline-offset-2 hover:text-white">
-                  Dismiss
-                </button>
-              </div>
-            </Notice>
-          )}
-          <div className="pt-2">
+          <div>
+            <Tabs name="organiser" label="Organiser" tabs={tabs} active={tab} onChange={changeTab} variant="pills" />
+            {/* Always in the page, so that screen readers announce the text put into it (UX review 22). */}
+            <div ref={noticeRef} role="status" aria-live="polite" className="scroll-mt-4">
+              {notice && (
+                <div className="mt-4">
+                  <Notice tone="success" live={false}>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <span className="min-w-0 break-words">{notice.text}</span>
+                      {notice.phone && notice.whatsapp && <WhatsAppButton phone={notice.phone} text={notice.whatsapp} />}
+                      <button type="button" onClick={() => setNotice(null)}
+                        className="ml-auto text-xs font-semibold text-emerald-200/80 underline underline-offset-2 hover:text-white">
+                        Dismiss
+                      </button>
+                    </div>
+                  </Notice>
+                </div>
+              )}
+            </div>
+          </div>
+          <TabPanel name="organiser" active={tab} className="pt-2">
             {tab === 'summary' && <SummaryTab data={data} />}
-            {tab === 'accounts' && <AccountsTab {...props} />}
+            {tab === 'accounts' && (
+              <AccountsTab {...props} view={accountsView ?? firstAccountsView(data)} onView={setAccountsView} />
+            )}
             {tab === 'students' && <StudentsTab {...props} />}
             {tab === 'payments' && <PaymentsTab {...props} />}
             {tab === 'categories' && <CategoriesTab {...props} />}
-            {tab === 'settings' && <SettingsTab {...props} />}
-          </div>
+            {tab === 'settings' && <SettingsTab {...props} draft={settingsDraft} onDraft={setSettingsDraft} />}
+          </TabPanel>
         </div>
       </div>
     </main>

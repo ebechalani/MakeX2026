@@ -6,7 +6,7 @@ import { todayIn } from '@/lib/registration/logic';
 import { getStore } from '@/lib/registration/server/get-store';
 import { assertSameOrigin, fail, HttpError, json, readMultipart, valid } from '@/lib/registration/server/http';
 import { attemptKey } from '@/lib/registration/server/rate-limit';
-import { receiptPath, sniffReceipt } from '@/lib/registration/server/receipts';
+import { imageSize, RECEIPT_MAX_PIXELS, RECEIPT_MAX_SIDE, receiptPath, sniffReceipt } from '@/lib/registration/server/receipts';
 import { requireApproved, requireSchool } from '@/lib/registration/server/session';
 import type { Store } from '@/lib/registration/server/store';
 import { RECEIPT_MAX_BYTES, RECEIPT_REQUEST_MAX_BYTES, type Payment } from '@/lib/registration/types';
@@ -22,6 +22,9 @@ const S = {
   attach: 'Attach the receipt (photo or PDF).',
   size: 'The receipt must be 4 MB or smaller.',
   type: 'The receipt must be a JPEG, PNG or WebP photo, or a PDF.',
+  // Security review of the pages, finding 2: the pixel size in the photo's header is checked too.
+  tooLarge: 'The photo is too large: at most 6000 pixels on a side and 25 million pixels in all. Send a smaller photo or a PDF.',
+  unreadable: 'The photo cannot be read. Send another photo or a PDF.',
 } as const;
 
 /**
@@ -73,6 +76,13 @@ export async function POST(req: NextRequest) {
     const bytes = Buffer.from(await file.arrayBuffer()); // a Buffer: a File would be uploaded with its declared type
     const sniffed = sniffReceipt(bytes); // the declared type and the file name are ignored
     if (!sniffed) throw new HttpError(415, S.type, { field: 'receipt' });
+    if (sniffed.type !== 'application/pdf') {
+      const px = imageSize(bytes);
+      if (!px) throw new HttpError(415, S.unreadable, { field: 'receipt' });
+      if (px.width > RECEIPT_MAX_SIDE || px.height > RECEIPT_MAX_SIDE || px.width * px.height > RECEIPT_MAX_PIXELS) {
+        throw new HttpError(415, S.tooLarge, { field: 'receipt' });
+      }
+    }
     const slot = await holdReceiptSlot(store, account.id, now); // uploads sent at once
     let payment: Payment;
     try {

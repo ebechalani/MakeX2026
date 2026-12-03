@@ -101,6 +101,10 @@ describe('sheet and file names', () => {
     assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', 'École Saint-Joseph'),
       'MakeX_2027_fire-cadet-4-5_ecole-saint-joseph_2027-01-20.xlsx');
     assert.equal(exportFileName('2027-01-20', undefined, 'Zeta School'), 'MakeX_2027_all-categories_zeta-school_2027-01-20.xlsx');
+    // Correctness review of the pages, finding 5: a search or "Approved accounts only" gives the file another name.
+    assert.equal(exportFileName('2027-01-20', undefined, undefined, true), 'MakeX_2027_all-categories_filtered_2027-01-20.xlsx');
+    assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', 'Zeta School', true), 'MakeX_2027_fire-cadet-4-5_zeta-school_filtered_2027-01-20.xlsx');
+    assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', undefined, false), 'MakeX_2027_fire-cadet-4-5_2027-01-20.xlsx');
     assert.equal(fileSlug('مدرسة'), 'school');
     assert.equal(fileSlug('  --Al-Amal  Club!! '), 'al-amal-club');
     assert.ok(fileSlug('x'.repeat(30) + ' ' + 'y'.repeat(30)).length <= 40);

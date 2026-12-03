@@ -41,6 +41,7 @@ const S = {
   reviewStatus: 'Choose verify or reject.',
   noteRequired: 'Write why the payment is rejected.',
   noteLong: 'The note can have at most 500 characters.',
+  noteHidden: 'The note contains a hidden character (often copied with the text). Type it again.',
   accountStatus: 'Choose approve, reject or suspend.',
   categoryName: 'Enter the category name (2 to 80 characters).',
   ages: 'Ages must be whole numbers from 0 to 99, or empty.',
@@ -265,6 +266,13 @@ describe('review and account status', () => {
     bad(validateReview({ status: 'verified', note: 'x'.repeat(501) }), 'note', S.noteLong);
     ok(validateReview({ status: 'verified', note: 'x'.repeat(500) }));
   });
+  test('validateReview: a hidden character in the note gets its own sentence, for verify and reject (lead decision C8)', () => {
+    for (const status of ['verified', 'rejected']) {
+      for (const hidden of ['\u200B', '\u202E', '\uFEFF', '\u0007', '\n', '\t', '\uD800']) {
+        bad(validateReview({ status, note: `Wrong${hidden} amount` }), 'note', S.noteHidden);
+      }
+    }
+  });
   test('validateAccountStatus', () => {
     assert.equal(ok(validateAccountStatus({ status: 'suspended' })), 'suspended');
     for (const v of ['pending', 'Approved', undefined]) bad(validateAccountStatus({ status: v }), 'status', S.accountStatus);
@@ -362,7 +370,7 @@ describe('lone UTF-16 surrogates (Postgres refuses such text: the route would an
       bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo ${lone} School` }), 'org_name', S.orgName);
       bad(validateStudent({ ...GOOD_STUDENT, team_name: `Team ${lone}` }, CTX), 'team_name', S.team);
       bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT ${lone}` }, { today: '2027-01-20' }), 'reference', S.reference);
-      bad(validateReview({ status: 'rejected', note: `Wrong ${lone} amount` }), 'note', S.noteRequired);
+      bad(validateReview({ status: 'rejected', note: `Wrong ${lone} amount` }), 'note', S.noteHidden);
       bad(validateCategory({ ...GOOD_CATEGORY, name: `Fire ${lone} Cadet` }), 'name', S.categoryName);
       bad(validateSettings({ ...GOOD_SETTINGS, bank_details: `IBAN ${lone}` }), 'bank_details', S.details);
       bad(validateSettings({ ...GOOD_SETTINGS, contact_details: `WhatsApp ${lone}` }), 'contact_details', S.contactDetails);

@@ -6,15 +6,25 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDateTime } from '@/lib/registration/format';
 import { phoneSearchDigits, searchMatches } from '@/lib/registration/logic';
 import { ORG_TYPE_LABELS } from '@/lib/registration/types';
-import type { Account, AccountStatus } from '@/lib/registration/types';
+import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
 import { validateAdminConfirm } from '@/lib/registration/validate';
 import CopyButton from '../CopyButton';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Badge, Field, Modal, Notice, WhatsAppButton, cls } from '../ui';
+import { Modal } from '../Modal';
+import { Badge, Field, Notice, WhatsAppButton, cls } from '../ui';
 import type { AdminTabProps } from './page';
 
 type Filter = 'all' | AccountStatus;
+
+/**
+ * The status filter and the search. The page keeps them, so that a return to the tab finds them as they were left (UX
+ * review 17); the design's default applies to the first view only.
+ */
+export type AccountsView = { filter: Filter; query: string };
+/** The first view (design 5.4): "Pending" while sign-ups wait, else "All". */
+export const firstAccountsView = (d: AdminOverview): AccountsView =>
+  ({ filter: d.accounts.some((a) => a.status === 'pending') ? 'pending' : 'all', query: '' });
 type Action = 'approve' | 'reject' | 'suspend' | 'reactivate';
 
 const FILTERS: { id: Filter; label: string }[] = [
@@ -49,6 +59,9 @@ function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['win
   if (a.status === 'suspended') return WA.suspended(a);
   return null;
 }
+
+/** The mailto: link of an address; `%` is the only character of an allowed address that a mail client would decode. */
+export const mailtoHref = (email: string) => `mailto:${email.replace(/%/g, '%25')}`;
 
 /** For a pending sign-up: the other accounts with the same phone or the same e-mail (one person signing up twice). */
 function sameContact(a: Account, all: Account[]): string[] {
@@ -107,7 +120,7 @@ function ResetPasswordModal({ account, onClose, sessionEnded }: { account: Accou
 
   const a = result?.account ?? account;
   return (
-    <Modal title={`Reset the password of ${account.org_name}?`} onClose={onClose}>
+    <Modal title={result ? `New password for ${account.org_name}` : `Reset the password of ${account.org_name}?`} onClose={onClose}>
       {result === null ? (
         <form noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
           <p className="text-sm text-white/70">Their current password will stop working and they will be logged out.</p>
@@ -147,9 +160,10 @@ function ResetPasswordModal({ account, onClose, sessionEnded }: { account: Accou
   );
 }
 
-export default function AccountsTab({ data, reload, notify }: AdminTabProps) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Filter>(() => (data.accounts.some((a) => a.status === 'pending') ? 'pending' : 'all'));
+export default function AccountsTab({ data, reload, notify, view, onView }: AdminTabProps & {
+  view: AccountsView; onView: (v: AccountsView) => void;
+}) {
+  const { query, filter } = view;
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resetting, setResetting] = useState<Account | null>(null);
@@ -198,10 +212,10 @@ export default function AccountsTab({ data, reload, notify }: AdminTabProps) {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
         <input type="search" aria-label="Search accounts" placeholder="Search: name, username, phone or e-mail" value={query}
           autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-          onChange={(e) => { setQuery(e.target.value); setFilter('all'); }} className={`${cls.input} lg:max-w-sm`} />
+          onChange={(e) => onView({ query: e.target.value, filter: 'all' })} className={`${cls.input} lg:max-w-sm`} />
         <div role="group" aria-label="Status" className={cls.tabsPills}>
           {FILTERS.map((f) => (
-            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}
+            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => onView({ query, filter: f.id })}
               className={`${cls.tabPill} ${filter === f.id ? cls.tabPillOn : cls.tabPillOff}`}>
               {f.label}
             </button>
@@ -243,7 +257,9 @@ export default function AccountsTab({ data, reload, notify }: AdminTabProps) {
                     <td className={`${cls.td} min-w-[12rem]`}>
                       <div>{a.contact_name}</div>
                       <a href={`tel:${a.phone}`} className={LINK}>{a.phone}</a>
-                      <a href={`mailto:${a.email}`} className={LINK}>{a.email}</a>
+                      {/* A % in the address is written %25, so that a mail client that decodes the link gets the address as
+                          typed and no extra ?cc= or body (security review of the pages, finding 5). */}
+                      <a href={mailtoHref(a.email)} className={LINK}>{a.email}</a>
                     </td>
                     <td className={TD_NOWRAP}>{a.username}</td>
                     <td className={TD_NOWRAP}>{formatDateTime(a.created_at)}</td>

@@ -1,15 +1,17 @@
 'use client';
 
 // Every school's students (design 5.4, Students): search and filters, the Excel file of the rows shown (5.5), and add,
-// edit and remove at any time (the organiser is not bound by the registration window).
+// edit and remove at any time (the organiser is not bound by the registration window). The date a student was added is
+// in the Excel file only, so that the table fits a 1280 px laptop (UX review 11).
 import { useMemo, useRef, useState } from 'react';
 import { exportFileName, exportSheets, STUDENT_SHEET_WIDTHS } from '@/lib/registration/export';
-import { formatDate, formatDateTime } from '@/lib/registration/format';
+import { formatDate } from '@/lib/registration/format';
 import { ageOn, categoryLabel, searchMatches, sortCategories, sortStudents } from '@/lib/registration/logic';
 import type { Account, Student, StudentInput } from '@/lib/registration/types';
 import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
-import { Badge, Field, Modal, Notice, cls } from '../ui';
+import { Modal } from '../Modal';
+import { Badge, Field, Notice, cls } from '../ui';
 import type { AdminTabProps } from './page';
 
 type FormTarget = { mode: 'add' } | { mode: 'edit'; student: Student };
@@ -19,6 +21,14 @@ const TD_WIDE = 'px-3 py-2.5 text-white/80 align-top min-w-[10rem]';
 const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
 const ROW_BUTTONS = 'flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:justify-end';
 const EXPORT_FAILED = 'The Excel file could not be made. Please try again.';
+
+/**
+ * The texts the search looks in: each name, the full name in both orders (a name pasted from WhatsApp; correctness review
+ * of the pages, finding 4), the team and the school. The parent's phone is searched as digits.
+ */
+export function studentSearchTexts(s: Student, orgName: string | undefined): string[] {
+  return [s.first_name, s.last_name, `${s.first_name} ${s.last_name}`, `${s.last_name} ${s.first_name}`, s.team_name ?? '', orgName ?? ''];
+}
 
 export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
   const [query, setQuery] = useState('');
@@ -51,7 +61,7 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
     if (schoolId !== '' && s.account_id !== schoolId) return false;
     if (categoryId !== '' && s.category_id !== categoryId) return false;
     if (approvedOnly && a?.status !== 'approved') return false;
-    return searchMatches(query, [s.first_name, s.last_name, s.team_name ?? '', a?.org_name ?? ''], [s.parent_phone ?? '']);
+    return searchMatches(query, studentSearchTexts(s, a?.org_name), [s.parent_phone ?? '']);
   }), [sorted, accountById, schoolId, categoryId, approvedOnly, query]);
 
   function openForm(target: FormTarget) {
@@ -112,7 +122,7 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
       }
       const code = categoryById.get(categoryId)?.code;
       const orgName = accountById.get(schoolId)?.org_name;
-      XLSX.writeFile(wb, exportFileName(data.window.today, code, orgName));
+      XLSX.writeFile(wb, exportFileName(data.window.today, code, orgName, query.trim() !== '' || approvedOnly));
     } catch {
       setError(EXPORT_FAILED);
     } finally {
@@ -175,7 +185,6 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                 <th className={cls.th}>Category</th>
                 <th className={cls.th}>Team</th>
                 <th className={cls.th}>Parent phone</th>
-                <th className={cls.th}>Added</th>
                 <th className={cls.thAction}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -193,7 +202,6 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                     <td className={TD_WIDE}>{c ? categoryLabel(c) : '—'}</td>
                     <td className={cls.td}>{s.team_name ?? '—'}</td>
                     <td className={TD_NOWRAP}>{s.parent_phone ?? '—'}</td>
-                    <td className={TD_NOWRAP}>{formatDateTime(s.created_at)}</td>
                     <td className={cls.tdAction}>
                       <div className={ROW_BUTTONS}>
                         <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}>Edit</button>

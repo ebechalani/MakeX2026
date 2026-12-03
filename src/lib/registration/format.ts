@@ -81,7 +81,8 @@ export function statementWords(s: Statement, currency: string): StatementWords {
   let totalNote: string | null = null;
   if (noPriceYet) totalNote = 'Prices not set yet';
   else if (due > 0 && n > 0) {
-    totalNote = `Only categories with a price: + ${n} ${n === 1 ? 'registration' : 'registrations'} whose price is not set yet`;
+    // Plain sentences (UX review 23; design 3.7 had "Only categories with a price: + n registrations whose price…").
+    totalNote = `Counts only categories with a price. ${n} more ${n === 1 ? 'registration has' : 'registrations have'} no price yet.`;
   }
 
   let pendingNote: string | null = null;
@@ -95,6 +96,20 @@ export function statementWords(s: Statement, currency: string): StatementWords {
     leftShort: noPriceYet ? 'to be announced' : money(Math.max(bal, 0)),
     paidInFull: bal === 0 && due > 0 && n === 0,
   };
+}
+
+/**
+ * A stored phone grouped for reading (UX review 23): `+9613123456` → `+961 3 123 456`, `+96171123456` →
+ * `+961 71 123 456`, `03123456` → `03 123 456`. Any other number is shown as stored (its grouping is not known).
+ */
+export function formatPhone(phone: string): string {
+  const intl = /^\+961(\d{7,8})$/.exec(phone);
+  if (intl) {
+    const d = intl[1];
+    return d.length === 7 ? `+961 ${d[0]} ${d.slice(1, 4)} ${d.slice(4)}` : `+961 ${d.slice(0, 2)} ${d.slice(2, 5)} ${d.slice(5)}`;
+  }
+  if (/^0\d{7}$/.test(phone)) return `${phone.slice(0, 2)} ${phone.slice(2, 5)} ${phone.slice(5)}`;
+  return phone;
 }
 
 /**

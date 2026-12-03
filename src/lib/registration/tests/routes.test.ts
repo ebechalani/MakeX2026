@@ -37,6 +37,7 @@ import {
   adminCookie, approve, cookieOf, ctx, deleteReq, demo, formReq, freshIp, getReq, jsonReq, ORIGIN, quietly, resetRouteEnv,
   runtimeAdminPassword, SCHOOL_PASSWORD, setCookieLine, setStatus, signUp, signupBody, type ReqOptions, type SignedUp,
 } from './helpers';
+import { jpeg, png } from './images';
 
 beforeEach(() => resetRouteEnv());
 
@@ -118,7 +119,7 @@ async function saveCategory(admin: string, code: string, over: Record<string, un
 }
 
 const PDF = () => new Uint8Array(Buffer.from('%PDF-1.7\n1 0 obj << >> endobj\n'));
-const PNG = () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+const PNG = () => png(1, 1); // a header the pixel check reads (security review of the pages, finding 2)
 const pdfFile = () => new File([PDF()], 'receipt.pdf', { type: 'application/pdf' });
 
 /** The payment form: method, amount, paid_on (today), reference and the receipt; `over` replaces or adds fields. */
@@ -808,9 +809,28 @@ describe('8. payments', () => {
   test('a receipt of exactly 4 MB is accepted', async () => {
     const s = await approvedSchool();
     const bytes = new Uint8Array(RECEIPT_MAX_BYTES);
-    bytes.set([0xff, 0xd8, 0xff]);
+    bytes.set(jpeg(2400, 1800).subarray(0, -2)); // the header with its size; the rest of the 4 MB is never decoded
     const payment = await sent(s.cookie, paymentForm({}, new File([bytes], 'receipt.jpg', { type: 'image/jpeg' })));
     assert.equal(payment.receipt_type, 'image/jpeg');
+  });
+
+  test('a photo over 6000 px on a side or 25 million pixels → 415 receipt; a header that cannot be read → 415 receipt (security review, finding 2)', async () => {
+    const s = await approvedSchool();
+    const TOO_LARGE = 'The photo is too large: at most 6000 pixels on a side and 25 million pixels in all. Send a smaller photo or a PDF.';
+    const UNREADABLE = 'The photo cannot be read. Send another photo or a PDF.';
+    const refused: [Uint8Array<ArrayBuffer>, string, string][] = [
+      [png(20000, 20000), 'bomb.png', TOO_LARGE], [png(40000, 40000), 'bomb.png', TOO_LARGE], [png(6001, 10), 'wide.png', TOO_LARGE],
+      [png(5001, 5001), 'square.png', TOO_LARGE], [jpeg(7000, 10, 0xc2), 'wide.jpg', TOO_LARGE],
+      [new Uint8Array([0xff, 0xd8, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 'broken.jpg', UNREADABLE], [png(0, 0), 'empty.png', UNREADABLE],
+    ];
+    for (const [b, name, error] of refused) {
+      const res = await sendPayment(s.cookie, paymentForm({}, new File([b], name, { type: 'image/png' })));
+      assert.equal(res.status, 415, name);
+      assert.deepEqual(await bodyOf(res), { error, field: 'receipt' }, name);
+    }
+    assert.equal(demo().files.size, 0, 'nothing was stored');
+    // 6000 × 4000 (24 million pixels), a phone photo and a PDF are kept.
+    for (const f of [new File([png(6000, 4000)], 'r.png'), new File([jpeg(2400, 1800)], 'r.jpg'), pdfFile()]) await sent(s.cookie, paymentForm({}, f));
   });
 
   test('40 receipts sent at once with none waiting: at most 20 are kept, every stored file has its payment, every slot is given back', async () => {
@@ -878,6 +898,13 @@ describe('9. review', () => {
     const noNote = await review(admin, payment.id, { status: 'rejected', note: '   ' });
     assert.equal(noNote.status, 400);
     assert.deepEqual(await bodyOf(noNote), { error: 'Write why the payment is rejected.', field: 'note' });
+    // Lead decision C8: a hidden character in the note has its own sentence, for both decisions; nothing is saved.
+    for (const status of ['verified', 'rejected']) {
+      const hidden = await review(admin, payment.id, { status, note: 'Wrong\u200B amount' });
+      assert.deepEqual([hidden.status, await bodyOf(hidden)],
+        [400, { error: 'The note contains a hidden character (often copied with the text). Type it again.', field: 'note' }], status);
+    }
+    assert.equal((await dashboard(s.cookie)).payments[0].status, 'verified', 'the refused decisions changed nothing');
     const badStatus = await review(admin, payment.id, { status: 'pending', note: '' });
     assert.deepEqual([badStatus.status, await bodyOf(badStatus)], [400, { error: 'Choose verify or reject.', field: 'status' }]);
 
@@ -1077,6 +1104,27 @@ describe('12. log-out', () => {
     assert.equal(res.status, 200);
     assert.match(setCookieLine(res, 'makex_reg_admin') ?? '', /^makex_reg_admin=; Path=\/api\/registration\/admin; (Expires=[^;]+; )?Max-Age=0; Secure; HttpOnly; SameSite=lax$/);
     assert.equal((await getOverview(admin)).status, 401);
+  });
+
+  test('a store error while ending the session: the answer is the error, and the cookie is still cleared (both log-outs)', async () => {
+    const s = await signUp();
+    const admin = await adminCookie();
+    const sessions = demo().sessions;
+    const remove = sessions.remove;
+    sessions.remove = async () => { throw new Error('the store is down'); };
+    try {
+      const school = (await quietly(() => logoutPOST(jsonReq('/api/registration/logout', {}, { cookie: s.cookie })))).value;
+      assert.equal(school.status, 500);
+      assert.match(setCookieLine(school, 'makex_reg_school') ?? '', /^makex_reg_school=; Path=\/api\/registration; (Expires=[^;]+; )?Max-Age=0; Secure; HttpOnly; SameSite=lax$/);
+      const organiser = (await quietly(() => adminLogoutPOST(jsonReq('/api/registration/admin/logout', {}, { cookie: admin })))).value;
+      assert.equal(organiser.status, 500);
+      assert.match(setCookieLine(organiser, 'makex_reg_admin') ?? '', /^makex_reg_admin=; Path=\/api\/registration\/admin; (Expires=[^;]+; )?Max-Age=0; Secure; HttpOnly; SameSite=lax$/);
+    } finally {
+      sessions.remove = remove;
+    }
+    // A refused request (foreign Origin) still changes nothing, and sets no cookie.
+    const foreign = await logoutPOST(jsonReq('/api/registration/logout', {}, { cookie: s.cookie, headers: { origin: 'https://evil.example' } }));
+    assert.deepEqual([foreign.status, setCookieLine(foreign, 'makex_reg_school')], [403, undefined]);
   });
 });
 

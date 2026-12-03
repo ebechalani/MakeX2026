@@ -49,6 +49,7 @@ const S = {
   reviewStatus: 'Choose verify or reject.',
   noteRequired: 'Write why the payment is rejected.',
   noteLong: 'The note can have at most 500 characters.',
+  noteHidden: 'The note contains a hidden character (often copied with the text). Type it again.',
   accountStatus: 'Choose approve, reject or suspend.',
   categoryName: 'Enter the category name (2 to 80 characters).',
   ages: 'Ages must be whole numbers from 0 to 99, or empty.',
@@ -327,7 +328,8 @@ export function validateReview(b: object): Check<{ status: 'verified' | 'rejecte
   const status = get(b, 'status');
   if (status !== 'verified' && status !== 'rejected') return fail('status', S.reviewStatus);
   const rawNote = get(b, 'note');
-  if (hasForbidden(rawNote)) return fail('note', S.noteRequired);
+  // Lead decision C8: the note has its own sentence for a hidden character, for both decisions.
+  if (hasForbidden(rawNote)) return fail('note', S.noteHidden);
   const note = cleanLine(rawNote);
   if (len(note) > 500) return fail('note', S.noteLong);
   if (status === 'rejected' && note === '') return fail('note', S.noteRequired);
