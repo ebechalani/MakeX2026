@@ -16,6 +16,20 @@ const nextConfig: NextConfig = {
       'scripts/national_organiser_signature.png',
     ],
   },
+  // Lead decision E3 (Registration 2027 review): no X-Powered-By header on any page of the site.
+  poweredByHeader: false,
+  // Registration 2027: no other site may show these pages or answers inside a frame (clickjacking).
+  async headers() {
+    const noFraming = [
+      { key: 'X-Frame-Options', value: 'DENY' },
+      { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+    ];
+    return [
+      { source: '/registration', headers: noFraming },
+      { source: '/registration/:path*', headers: noFraming },
+      { source: '/api/registration/:path*', headers: noFraming },
+    ];
+  },
 };
 
 export default nextConfig;

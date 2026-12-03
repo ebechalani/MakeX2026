@@ -1,0 +1,85 @@
+import 'server-only';
+import { categoryLabel, computeStatement, registrationWindow, sortCategories, sortStudents, todayIn } from '../logic';
+import type { Account, AdminOverview, Payment, PublicInfo, SchoolDashboard, Settings, Student } from '../types';
+import type { Store } from './store';
+
+// What the dashboards and the public pages read (routes 4, 14 and 24), design 4.11.
+
+/** A school that is not approved does not see the payment details (D18): they often hold a personal phone and name. */
+function withoutPaymentDetails(s: Settings): Settings {
+  return {
+    registration_open: s.registration_open, closing_date: s.closing_date, reference_date: s.reference_date, currency: s.currency,
+    allow_multi_category: s.allow_multi_category, bank_details: '', omt_details: '', whish_details: '',
+    contact_details: s.contact_details, updated_at: s.updated_at,
+  };
+}
+
+function byAccount<T extends { account_id: string }>(rows: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const r of rows) {
+    const list = out.get(r.account_id);
+    if (list) list.push(r);
+    else out.set(r.account_id, [r]);
+  }
+  return out;
+}
+
+/** Route 4. The categories are shown to every status; students, payments and the statement only once approved. */
+export async function schoolDashboard(store: Store, account: Account, now: Date): Promise<SchoolDashboard> {
+  const [settings, list] = await Promise.all([store.settings.get(), store.categories.list()]);
+  const windowState = registrationWindow(settings, todayIn(now));
+  const categories = sortCategories(list);
+  if (account.status !== 'approved') {
+    return { account, window: windowState, settings: withoutPaymentDetails(settings), categories, students: [], payments: [], statement: null };
+  }
+  const [students, payments] = await Promise.all([
+    store.students.list({ accountId: account.id }),
+    store.payments.list({ accountId: account.id }),
+  ]);
+  return {
+    account, window: windowState, settings, categories,
+    students: sortStudents(students, categories),
+    payments,
+    statement: computeStatement(students, categories, payments),
+  };
+}
+
+/** Route 14: everything, with one statement per school and one row per category. */
+export async function adminOverview(store: Store, now: Date): Promise<AdminOverview> {
+  const [settings, list, accounts, students, payments] = await Promise.all([
+    store.settings.get(), store.categories.list(), store.accounts.list(), store.students.list(), store.payments.list(),
+  ]);
+  const categories = sortCategories(list);
+  const studentsOf = byAccount<Student>(students);
+  const paymentsOf = byAccount<Payment>(payments);
+  const byName = (a: Account, b: Account) =>
+    a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // Schools that are approved, or that have a student or a payment whatever their status.
+  const schools = accounts
+    .filter((a) => a.status === 'approved' || studentsOf.has(a.id) || paymentsOf.has(a.id))
+    .sort(byName)
+    .map((account) => ({ account, statement: computeStatement(studentsOf.get(account.id) ?? [], categories, paymentsOf.get(account.id) ?? []) }));
+  const byCategory = categories.map((category) => {
+    const inCategory = students.filter((s) => s.category_id === category.id);
+    return {
+      category, label: categoryLabel(category), students: inCategory.length,
+      schools: new Set(inCategory.map((s) => s.account_id)).size,
+      amount_cents: category.price_cents === null ? null : inCategory.length * category.price_cents,
+    };
+  });
+  const totals = {
+    ...computeStatement(students, categories, payments),
+    approved_accounts: accounts.filter((a) => a.status === 'approved').length,
+    pending_accounts: accounts.filter((a) => a.status === 'pending').length,
+  };
+  return {
+    settings, window: registrationWindow(settings, todayIn(now)), categories, accounts,
+    students: sortStudents(students, categories, accounts), payments, schools, byCategory, totals,
+  };
+}
+
+/** Route 24 (public): the contact text only, and nothing else. */
+export async function publicInfo(store: Store): Promise<PublicInfo> {
+  const settings = await store.settings.get();
+  return { contact_details: settings.contact_details };
+}

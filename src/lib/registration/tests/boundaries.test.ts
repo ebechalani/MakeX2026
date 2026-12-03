@@ -1,0 +1,180 @@
+// What the files of the new section may contain and import (design 6.2, boundaries.test.ts). "The new section" is
+// src/app/registration/**, src/app/api/registration/** and src/lib/registration/**, without src/lib/registration/tests/**.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { builtinModules } from 'node:module';
+import { join, relative, sep } from 'node:path';
+
+const ROOT = process.cwd(); // npm test runs in the repository folder
+const PAGES = 'src/app/registration';
+const API = 'src/app/api/registration';
+const LIB = 'src/lib/registration';
+const SERVER = 'src/lib/registration/server';
+const TESTS = 'src/lib/registration/tests';
+
+const posix = (p: string) => p.split(sep).join('/');
+
+/** Every .ts/.tsx/.js/.mjs file under a folder of the repository (none when the folder does not exist yet). */
+function filesUnder(dir: string): string[] {
+  const abs = join(ROOT, dir);
+  if (!existsSync(abs)) return [];
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name)) out.push(posix(relative(ROOT, p)));
+    }
+  };
+  walk(abs);
+  return out.sort();
+}
+const read = (file: string) => readFileSync(join(ROOT, file), 'utf8');
+const inside = (file: string, dir: string) => file === dir || file.startsWith(`${dir}/`);
+
+const SECTION = [...filesUnder(PAGES), ...filesUnder(API), ...filesUnder(LIB)].filter((f) => !inside(f, TESTS));
+const SECTION_AND_TESTS = [...SECTION, ...filesUnder(TESTS)];
+
+/** The module specifiers a file imports, re-exports or requires. */
+function specifiers(source: string): string[] {
+  const out: string[] = [];
+  const re = /(?:^|[^\w.$])(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|(?:^|[^\w.$])import\s*['"]([^'"]+)['"]|(?:^|[^\w.$])import\s*\(\s*['"]([^'"]+)['"]\s*\)|(?:^|[^\w.$])require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const m of source.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3] ?? m[4]);
+  return out;
+}
+
+// The patterns of 6.2, each checked below against a sample it must catch and one it must not.
+const NO_STORAGE = /\b(sessionStorage|localStorage|createBrowserClient)\b/;
+const NO_HTML = /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML|document\.write/;
+const QUERY_RULES: [string, RegExp][] = [
+  ['.or(', /\.or\(/], ['.ilike(', /\.ilike\(/], ['.like(', /\.like\(/], ['.textSearch(', /\.textSearch\(/], ['.rpc(', /\.rpc\(/],
+  ['string form of .filter', /\.filter\(\s*['"\x60]/], ['error.details', /error\.details/], ['error.hint', /error\.hint/],
+  ['Object.assign(', /Object\.assign\(/], ['spread of body, row or fields', /\.\.\.(body|row|fields)\b/],
+];
+const ADMIN_LITERAL = /REGISTRATION_ADMIN_PASSWORD\s*[:=]\s*(['"\x60])[^'"\x60]{16,}\1/;
+
+/** The 22 route files of 1.2 and their handlers. */
+const ROUTES: [string, string[]][] = [
+  ['signup', ['POST']], ['login', ['POST']], ['logout', ['POST']], ['school', ['GET']], ['password', ['POST']], ['students', ['POST']],
+  ['students/[id]', ['DELETE', 'PATCH']], ['payments', ['POST']], ['payments/[id]/receipt', ['GET']], ['demo-receipt', ['GET']],
+  ['info', ['GET']], ['admin/login', ['POST']], ['admin/logout', ['POST']], ['admin/overview', ['GET']], ['admin/accounts/[id]', ['PATCH']],
+  ['admin/accounts/[id]/password', ['POST']], ['admin/categories/[id]', ['PATCH']], ['admin/settings', ['PATCH']], ['admin/students', ['POST']],
+  ['admin/students/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]', ['PATCH']], ['admin/payments/[id]/receipt', ['GET']],
+];
+
+describe('the scanner itself', () => {
+  test('it runs in the repository and finds the files', () => {
+    assert.ok(existsSync(join(ROOT, 'package.json')) && existsSync(join(ROOT, LIB)), `run from the repository folder, not ${ROOT}`);
+    assert.ok(SECTION.includes(`${LIB}/types.ts`) && SECTION.includes(`${SERVER}/session.ts`) && SECTION.includes(`${API}/signup/route.ts`));
+    assert.ok(!SECTION.some((f) => inside(f, TESTS)));
+  });
+
+  test('the patterns catch what they must and nothing else', () => {
+    assert.deepEqual(specifiers(`import 'server-only';\nimport { a } from './x';\nimport type { B } from "../y";\nexport { c } from '@/z';\nconst d = require('node:fs');\nawait import('./w');`),
+      ['server-only', './x', '../y', '@/z', 'node:fs', './w']);
+    assert.match('window.sessionStorage.getItem(k)', NO_STORAGE);
+    assert.doesNotMatch('a session store', NO_STORAGE);
+    assert.match('el.innerHTML = x', NO_HTML);
+    const bad = ["q.or('a.eq.1')", "q.ilike('n', x)", "q.like('n', x)", "q.textSearch('n', x)", "db.rpc('f')", "q.filter('id', 'eq', x)",
+      'log(error.details)', 'log(error.hint)', 'Object.assign(row, body)', '{ ...body }', '[...rows, ...fields]'];
+    for (const sample of bad) assert.ok(QUERY_RULES.some(([, re]) => re.test(sample)), sample);
+    const fine = ["q.order('created_at')", 'list.filter((x) => x.ok)', '{ ...BASE_HEADERS }', '[...h, ...t]', 'const rows = 1;', 'errors.details'];
+    for (const sample of fine) assert.ok(!QUERY_RULES.some(([, re]) => re.test(sample)), sample);
+    assert.match(`process.env.REGISTRATION_ADMIN_PASSWORD = '${'x'.repeat(16)}'`, ADMIN_LITERAL);
+    assert.doesNotMatch("process.env.REGISTRATION_ADMIN_PASSWORD = 'short-pass'", ADMIN_LITERAL);
+    assert.doesNotMatch("process.env.REGISTRATION_ADMIN_PASSWORD = 'MakeX' + 'a'.repeat(11)", ADMIN_LITERAL);
+  });
+});
+
+describe('imports', () => {
+  test('no file under src/app/registration/** imports lib/registration/server', () => {
+    for (const file of filesUnder(PAGES)) {
+      const bad = specifiers(read(file)).filter((s) => /(^|\/)server(\/|$)/.test(s) && /registration|^\.{1,2}\//.test(s));
+      assert.deepEqual(bad, [], file);
+      assert.equal(read(file).includes('registration/server'), false, file);
+    }
+  });
+
+  test('types, seed, format, logic, validate, common-passwords and export import nothing from node: or ./server', () => {
+    const builtins = new Set(builtinModules);
+    for (const name of ['types', 'seed', 'format', 'logic', 'validate', 'common-passwords', 'export']) {
+      const file = `${LIB}/${name}.ts`;
+      for (const s of specifiers(read(file))) {
+        assert.equal(s.startsWith('node:') || builtins.has(s) || builtins.has(s.split('/')[0]), false, `${file} imports ${s}`);
+        assert.equal(/(^|\/)server(\/|$)/.test(s) || s === 'server-only', false, `${file} imports ${s}`);
+      }
+    }
+  });
+
+  test("every file in src/lib/registration/server/ starts with import 'server-only';", () => {
+    const files = filesUnder(SERVER);
+    assert.ok(files.length >= 14, `${files.length} files`);
+    for (const file of files) assert.equal(read(file).split('\n')[0], "import 'server-only';", file);
+  });
+});
+
+describe('route files', () => {
+  test('exactly the 22 route files of 1.2, each starting with the Node runtime and exporting only its handlers', () => {
+    const found = filesUnder(API).filter((f) => f.endsWith('/route.ts'));
+    assert.deepEqual(found, ROUTES.map(([p]) => `${API}/${p}/route.ts`).sort());
+    for (const [path, methods] of ROUTES) {
+      const file = `${API}/${path}/route.ts`;
+      const source = read(file);
+      assert.equal(source.split('\n')[0], "export const runtime = 'nodejs';", file);
+      const handlers = [...source.matchAll(/^export\s+async\s+function\s+(\w+)/gm)].map((m) => m[1]).sort();
+      assert.deepEqual(handlers, methods, file);
+      const exported = [...source.matchAll(/^export\s+(?:async\s+)?(?:function|const|let|class|type|interface)\s+(\w+)/gm)].map((m) => m[1]);
+      assert.deepEqual(exported.filter((n) => n !== 'runtime' && !methods.includes(n)), [], `${file} exports only runtime and handlers`);
+      assert.equal(/^export\s*\{|^export\s+default/m.test(source), false, file);
+    }
+    assert.deepEqual(filesUnder(API).filter((f) => !f.endsWith('/route.ts')), [], 'nothing but route files under the API folder');
+  });
+});
+
+describe('the SQL file', () => {
+  const sql = readFileSync(join(ROOT, 'supabase', 'registration-2027.sql'), 'utf8');
+  test('no function, view, SECURITY DEFINER or public bucket; one policy, the restrictive guard', () => {
+    for (const word of [/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i, /CREATE\s+(OR\s+REPLACE\s+)?VIEW/i, /SECURITY\s+DEFINER/i, /public\s*=\s*true/i]) {
+      assert.doesNotMatch(sql, word);
+    }
+    assert.equal(sql.match(/CREATE\s+POLICY/gi)?.length, 1);
+    assert.match(sql, /CREATE POLICY reg_receipts_server_only ON storage\.objects AS RESTRICTIVE/);
+  });
+  test('ENABLE ROW LEVEL SECURITY seven times, and the line SET public = false', () => {
+    assert.equal(sql.match(/ENABLE ROW LEVEL SECURITY/g)?.length, 7);
+    assert.ok(sql.split('\n').some((line) => line.trim().startsWith('SET public = false')));
+  });
+});
+
+describe('what the files of the new section contain', () => {
+  test('no sessionStorage, localStorage or createBrowserClient; only server/env.ts names NEXT_PUBLIC_SUPABASE_ANON_KEY', () => {
+    for (const file of SECTION) {
+      const source = read(file);
+      assert.doesNotMatch(source, NO_STORAGE, file);
+      if (file !== `${SERVER}/env.ts`) assert.equal(source.includes('NEXT_PUBLIC_SUPABASE_ANON_KEY'), false, file);
+    }
+    assert.ok(read(`${SERVER}/env.ts`).includes('NEXT_PUBLIC_SUPABASE_ANON_KEY'), 'env.ts checks it');
+  });
+
+  test('no dangerouslySetInnerHTML, innerHTML, insertAdjacentHTML or document.write', () => {
+    for (const file of SECTION) assert.doesNotMatch(read(file), NO_HTML, file);
+  });
+
+  test('server and API files: no free-text filters, no error details or hints, no Object.assign, no spread of body, row or fields', () => {
+    const files = SECTION.filter((f) => inside(f, SERVER) || inside(f, API));
+    assert.ok(files.length >= 36);
+    for (const file of files) {
+      const source = read(file);
+      for (const [name, re] of QUERY_RULES) assert.doesNotMatch(source, re, `${file}: ${name}`);
+    }
+  });
+
+  test('no file, tests included, assigns a literal of 16 or more characters to REGISTRATION_ADMIN_PASSWORD', () => {
+    for (const file of SECTION_AND_TESTS) assert.doesNotMatch(read(file), ADMIN_LITERAL, file);
+  });
+
+  test('no file of the new section reads the legacy ADMIN_PASSWORD', () => {
+    for (const file of SECTION) assert.doesNotMatch(read(file), /process\.env\.ADMIN_PASSWORD|\[['"]ADMIN_PASSWORD['"]\]/, file);
+  });
+});

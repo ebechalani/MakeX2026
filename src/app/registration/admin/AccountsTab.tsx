@@ -1,0 +1,344 @@
+'use client';
+
+// The organiser's accounts (design 5.4, Accounts): search, a status filter, approve / reject / suspend / reactivate,
+// and the password reset, which asks for the organiser password and then shows the new password once.
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { WA, formatDateTime, formatPhone } from '@/lib/registration/format';
+import { phoneSearchDigits, searchMatches } from '@/lib/registration/logic';
+import { ORG_TYPE_LABELS } from '@/lib/registration/types';
+import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
+import { validateAdminConfirm } from '@/lib/registration/validate';
+import CopyButton from '../CopyButton';
+import PasswordInput from '../PasswordInput';
+import { api } from '../request';
+import { Modal } from '../Modal';
+import { Badge, Field, Notice, WhatsAppButton, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
+import type { AdminTabProps } from './page';
+
+type Filter = 'all' | AccountStatus;
+
+/**
+ * The status filter and the search. The page keeps them, so that a return to the tab finds them as they were left (UX
+ * review 17); the design's default applies to the first view only.
+ */
+export type AccountsView = { filter: Filter; query: string };
+/** The first view (design 5.4): "Pending" while sign-ups wait, else "All". */
+export const firstAccountsView = (d: AdminOverview): AccountsView =>
+  ({ filter: d.accounts.some((a) => a.status === 'pending') ? 'pending' : 'all', query: '' });
+type Action = 'approve' | 'reject' | 'suspend' | 'reactivate';
+
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: 'all', label: 'All' }, { id: 'pending', label: 'Pending' }, { id: 'approved', label: 'Approved' },
+  { id: 'rejected', label: 'Rejected' }, { id: 'suspended', label: 'Suspended' },
+];
+const NEW_STATUS: Record<Action, 'approved' | 'rejected' | 'suspended'> = {
+  approve: 'approved', reject: 'rejected', suspend: 'suspended', reactivate: 'approved',
+};
+const DONE_TEXT: Record<Action, (org: string) => string> = {
+  approve: (org) => `${org} is approved.`,
+  reject: (org) => `${org} is rejected.`,
+  suspend: (org) => `${org} is suspended.`,
+  reactivate: (org) => `${org} is active again.`,
+};
+// 9rem on a phone, where the e-mail may wrap (LINK_PHONE): the cell and the 141 px actions column fit a 360 px screen.
+const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[9rem] sm:min-w-[11rem]';
+// A 24 px tap target at least (WCAG 2.5.8; final review, finding 13).
+const LINK = 'block py-1 text-blue-300 hover:underline break-words';
+// The phone block may break a long e-mail anywhere: break-words does not make a table cell narrower, so one long address
+// kept the table wider than a 360 px phone (fixC walk).
+const LINK_PHONE = 'block py-1 text-blue-300 hover:underline wrap-anywhere';
+// On a phone the contact, the username, the sign-up date and the status sit under the name, and their columns are hidden:
+// the sticky actions column covered them (lead decision E4, point 1).
+const TH_WIDE_ONLY = 'hidden text-left px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap sm:table-cell';
+const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
+const TD_WIDE_ONLY_NOWRAP = 'hidden px-3 py-2.5 text-white/80 align-top whitespace-nowrap sm:table-cell';
+// Left-aligned, like the visible Actions header above them.
+const ROW_BUTTONS = 'flex flex-col items-start gap-1 sm:flex-row sm:items-center';
+
+/** The site's address for the WhatsApp texts; the tabs render only in the browser, after the overview has loaded. */
+const siteOrigin = () => (typeof window === 'undefined' ? '' : window.location.origin);
+
+const byName = (a: Account, b: Account) =>
+  a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The WhatsApp text that goes with an account's status (a pending account has none). */
+/** An e-mail address that a narrow phone cell breaks after the @ rather than at any letter. */
+function EmailText({ email }: { email: string }) {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return <>{email}</>;
+  return <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
+}
+
+function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window']): string | null {
+  if (a.status === 'approved') return WA.approved(a, origin, w);
+  if (a.status === 'rejected') return WA.rejected(a);
+  if (a.status === 'suspended') return WA.suspended(a);
+  return null;
+}
+
+/** The mailto: link of an address; `%` is the only character of an allowed address that a mail client would decode. */
+export const mailtoHref = (email: string) => `mailto:${email.replace(/%/g, '%25')}`;
+
+/** For a pending sign-up: the other accounts with the same phone or the same e-mail (one person signing up twice). */
+function sameContact(a: Account, all: Account[]): string[] {
+  const digits = phoneSearchDigits(a.phone);
+  const email = a.email.toLowerCase();
+  const lines: string[] = [];
+  for (const o of all) {
+    if (o.id === a.id) continue;
+    if (digits !== '' && phoneSearchDigits(o.phone) === digits) lines.push(`Same phone as ${o.org_name}`);
+    if (email !== '' && o.email.toLowerCase() === email) lines.push(`Same e-mail as ${o.org_name}`);
+  }
+  return lines;
+}
+
+/** The reset modal: the organiser password first (route 15), then the new password, shown only here and only once. */
+function ResetPasswordModal({ account, onClose, sessionEnded }: { account: Account; onClose: () => void; sessionEnded: () => void }) {
+  const [password, setPassword] = useState('');
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ password: string; account: Account } | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+
+  // The form is gone once the password is set: move the focus to the result, so the keyboard stays in the dialog.
+  useEffect(() => {
+    if (result) resultRef.current?.focus();
+  }, [result]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setFormError(null);
+    const checked = validateAdminConfirm({ admin_password: password });
+    if (!checked.ok) {
+      setFieldError(checked.error);
+      return;
+    }
+    setFieldError(null);
+    setBusy(true);
+    const r = await api<{ password: string; account: Account }>(`/api/registration/admin/accounts/${account.id}/password`, {
+      method: 'POST', json: { admin_password: password },
+    });
+    setBusy(false);
+    if (!r.ok) {
+      if (r.status === 401) {
+        sessionEnded();
+        return;
+      }
+      if (r.field === 'admin_password') setFieldError(r.error);
+      else setFormError(r.error);
+      return;
+    }
+    setPassword('');
+    setResult(r.data);
+  }
+
+  const a = result?.account ?? account;
+  return (
+    <Modal title={result ? `New password for ${account.org_name}` : `Reset the password of ${account.org_name}?`} onClose={onClose}>
+      {result === null ? (
+        <form noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
+          <p className="text-sm text-white/70">Their current password will stop working and they will be logged out.</p>
+          {/* For password managers: the organiser password belongs to the organiser, not to this school. */}
+          <input type="text" name="username" autoComplete="username" value="registration-organiser" readOnly hidden />
+          <Field label="Your organiser password *" htmlFor="admin_password" error={fieldError ?? undefined}>
+            <PasswordInput id="admin_password" name="admin_password" autoComplete="current-password" autoFocus value={password}
+              aria-invalid={fieldError !== null} aria-describedby={fieldError ? 'admin_password-error' : undefined}
+              onChange={(e) => { setPassword(e.target.value); setFieldError(null); }} className={cls.input} />
+          </Field>
+          {formError && <Notice tone="error">{formError}</Notice>}
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <button type="button" onClick={onClose} className={cls.btnSecondary}>Cancel</button>
+            <button type="submit" disabled={busy} className={cls.btnPrimary}>{busy ? 'Saving…' : 'Set a new password'}</button>
+          </div>
+        </form>
+      ) : (
+        <div ref={resultRef} tabIndex={-1} className="space-y-4 outline-none">
+          <p className="text-sm text-white/80">{`Username: ${a.username}`}</p>
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-4 py-3">
+            <span className="font-mono text-lg text-white break-all select-all">{result.password}</span>
+            <CopyButton text={result.password} />
+          </div>
+          <div>
+            <WhatsAppButton phone={a.phone} text={WA.newPassword(a, siteOrigin())} />
+          </div>
+          <p className="text-sm text-white/70">
+            This password is shown only once. Send the WhatsApp message, then send the password in a second message: copy it
+            with the Copy button. The school should choose a new password in its Account tab.
+          </p>
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose} className={cls.btnSecondary}>Done</button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+export default function AccountsTab({ data, reload, notify, view, onView }: AdminTabProps & {
+  view: AccountsView; onView: (v: AccountsView) => void;
+}) {
+  const { query, filter } = view;
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [resetting, setResetting] = useState<Account | null>(null);
+
+  const origin = siteOrigin();
+  const sorted = [...data.accounts].sort(byName);
+  const rows = sorted.filter((a) => (filter === 'all' || a.status === filter)
+    && searchMatches(query, [a.org_name, a.contact_name, a.username, a.email], [a.phone]));
+
+  async function act(a: Account, action: Action) {
+    if (action === 'reject'
+      && !window.confirm(`Reject the sign-up of ${a.org_name}? They will not be able to register students.`)) return;
+    if (action === 'suspend' && !window.confirm(`Suspend ${a.org_name}? They will not be able to see or change their students or `
+      + 'send payment receipts until you reactivate the account.')) return;
+    setError(null);
+    notify(null);
+    setBusyId(a.id);
+    const r = await api<{ account: Account }>(`/api/registration/admin/accounts/${a.id}`, {
+      method: 'PATCH', json: { status: NEW_STATUS[action] },
+    });
+    setBusyId(null);
+    if (!r.ok) {
+      if (r.status === 401) {
+        void reload();
+        return;
+      }
+      setError(r.error);
+      if (r.status === 404) void reload();
+      return;
+    }
+    const updated = r.data.account;
+    notify({
+      text: DONE_TEXT[action](updated.org_name),
+      phone: updated.phone,
+      whatsapp: statusMessage(updated, origin, data.window) ?? undefined,
+    });
+    void reload();
+  }
+
+  const emptyText = data.accounts.length === 0
+    ? 'No accounts yet.'
+    : query.trim() !== '' ? 'No accounts match this search.' : 'No accounts with this status.';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+        <input type="search" aria-label="Search accounts" placeholder="Search: name, username, phone or e-mail" value={query}
+          autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+          onChange={(e) => onView({ query: e.target.value, filter: 'all' })} className={`${cls.input} lg:max-w-sm`} />
+        <div role="group" aria-label="Status" className={cls.tabsPills}>
+          {FILTERS.map((f) => (
+            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => onView({ query, filter: f.id })}
+              className={`${cls.tabPill} ${filter === f.id ? cls.tabPillOn : cls.tabPillOff}`}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <Notice tone="error">{error}</Notice>}
+
+      {rows.length === 0 ? (
+        <div className={cls.card}>
+          <p className="text-sm text-white/60">{emptyText}</p>
+        </div>
+      ) : (
+        <TableFrame label="Accounts">
+          <table className={cls.table}>
+            <thead className={cls.thead}>
+              <tr>
+                <th className={cls.th}>School or club</th>
+                <th className={TH_WIDE_ONLY}>Contact</th>
+                <th className={TH_WIDE_ONLY}>Username</th>
+                <th className={TH_WIDE_ONLY}>Signed up</th>
+                <th className={TH_WIDE_ONLY}>Status</th>
+                <th className={cls.thAction}>Actions</th>
+              </tr>
+            </thead>
+            <tbody className={cls.tbody}>
+              {rows.map((a) => {
+                const busy = busyId === a.id;
+                const message = statusMessage(a, origin, data.window);
+                const warnings = a.status === 'pending' ? sameContact(a, data.accounts) : [];
+                return (
+                  <tr key={a.id} className={cls.tr}>
+                    <td className={TD_NAME}>
+                      <div className="font-semibold break-words">{a.org_name}</div>
+                      <div className="text-xs text-white/60">{ORG_TYPE_LABELS[a.org_type]}</div>
+                      {warnings.map((w) => <div key={w} className="mt-1 text-xs text-amber-300">{w}</div>)}
+                      <div className="mt-1 space-y-0.5 text-sm wrap-anywhere sm:hidden">
+                        <div className="text-white/80 wrap-anywhere">{a.contact_name}</div>
+                        <a href={`tel:${a.phone}`} className={LINK_PHONE}>{formatPhone(a.phone)}</a>
+                        <a href={mailtoHref(a.email)} className={LINK_PHONE}><EmailText email={a.email} /></a>
+                        <div className="text-xs text-white/60 wrap-anywhere">{`${a.username} · signed up ${formatDateTime(a.created_at)}`}</div>
+                        <div className="pt-1"><Badge status={a.status} /></div>
+                      </div>
+                    </td>
+                    <td className={`${TD_WIDE_ONLY} min-w-[12rem]`}>
+                      <div>{a.contact_name}</div>
+                      <a href={`tel:${a.phone}`} className={LINK}>{formatPhone(a.phone)}</a>
+                      {/* A % in the address is written %25, so that a mail client that decodes the link gets the address as
+                          typed and no extra ?cc= or body (security review of the pages, finding 5). */}
+                      <a href={mailtoHref(a.email)} className={LINK}>{a.email}</a>
+                    </td>
+                    <td className={TD_WIDE_ONLY_NOWRAP}>{a.username}</td>
+                    <td className={TD_WIDE_ONLY_NOWRAP}>{formatDateTime(a.created_at)}</td>
+                    <td className={TD_WIDE_ONLY}><Badge status={a.status} /></td>
+                    <td className={cls.tdAction}>
+                      <div className={ROW_BUTTONS}>
+                        {a.status === 'pending' && (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}
+                              aria-label={`Approve ${a.org_name}`}>
+                              Approve
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => void act(a, 'reject')} className={cls.btnDanger}
+                              aria-label={`Reject ${a.org_name}`}>
+                              Reject
+                            </button>
+                          </>
+                        )}
+                        {a.status === 'approved' && (
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'suspend')} className={cls.btnDanger}
+                            aria-label={`Suspend ${a.org_name}`}>
+                            Suspend
+                          </button>
+                        )}
+                        {a.status === 'rejected' && (
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}
+                            aria-label={`Approve ${a.org_name}`}>
+                            Approve
+                          </button>
+                        )}
+                        {a.status === 'suspended' && (
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'reactivate')} className={cls.btnApprove}
+                            aria-label={`Reactivate ${a.org_name}`}>
+                            Reactivate
+                          </button>
+                        )}
+                        <button type="button" disabled={busy} onClick={() => { setError(null); setResetting(a); }} className={cls.btnRow}
+                          aria-label={`Reset the password of ${a.org_name}`}>
+                          Reset password
+                        </button>
+                        {message !== null && <WhatsAppButton phone={a.phone} text={message} small />}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </TableFrame>
+      )}
+
+      {resetting && (
+        <ResetPasswordModal key={resetting.id} account={resetting} onClose={() => setResetting(null)}
+          sessionEnded={() => { setResetting(null); void reload(); }} />
+      )}
+    </div>
+  );
+}
