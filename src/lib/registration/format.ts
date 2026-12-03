@@ -164,6 +164,6 @@ export const WA = {
   paymentRejected(a: Account, p: Payment, currency: string): string {
     const note = sentence(p.review_note);
     return `Hello ${a.contact_name}, your payment of ${formatMoney(p.amount_cents, currency)} made on ${formatDate(p.paid_on)} `
-      + `(${PAYMENT_METHOD_LABELS[p.method]}) could not be verified${note ? `: ${note}` : '.'} Please see the Payments tab. MakeX Lebanon`;
+      + `(${PAYMENT_METHOD_LABELS[p.method]}) could not be verified${note ? `: ${note}` : '.'} Please see the Fees & payments tab. MakeX Lebanon`;
   },
 };

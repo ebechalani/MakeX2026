@@ -17,7 +17,7 @@ import StudentsTab from './StudentsTab';
 type Tab = 'overview' | 'students' | 'payments' | 'account';
 const LOGOUT_FAILED = 'You are still logged in: the log-out did not reach the server. Check your connection and try again.';
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'overview', label: 'Overview' }, { id: 'students', label: 'Students' }, { id: 'payments', label: 'Payments' },
+  { id: 'overview', label: 'Overview' }, { id: 'students', label: 'Students' }, { id: 'payments', label: 'Fees & payments' },
   { id: 'account', label: 'Account' },
 ];
 

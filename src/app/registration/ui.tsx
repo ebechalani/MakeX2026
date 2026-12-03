@@ -53,7 +53,9 @@ export const cls = {
   modalPanel: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
   modalPanelWide: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-3xl overflow-y-auto overscroll-contain scroll-pb-24 rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
   tabsUnderline: 'flex gap-1 border-b border-white/10 overflow-x-auto',
-  tabUnderline: 'px-2 sm:px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
+  // The four school tabs fit a 360 px phone (328 px inside the page): with "Fees & payments" they measure 320 px in Inter
+  // at 13 px with px-1, and 373 px at 14 px with px-2, which hid part of the Account tab even at 390 px.
+  tabUnderline: 'px-1 sm:px-4 py-2.5 text-[13px] sm:text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
   tabUnderlineOn: 'border-blue-500 text-white', tabUnderlineOff: 'border-transparent text-white/50 hover:text-white/80',
   tabsPills: 'flex flex-wrap gap-1.5 bg-white/5 border border-white/10 rounded-xl p-1',
   tabPill: 'px-4 py-2 rounded-lg font-semibold text-sm transition-colors',

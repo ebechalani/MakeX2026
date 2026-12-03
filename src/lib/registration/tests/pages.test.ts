@@ -30,7 +30,7 @@ const REJECTED = payment(1, 1, { status: 'rejected', review_note: 'Wrong amount'
 const schoolProps = { reload: async () => null, notify: noop }; // the school's reload resolves to its dashboard, or null
 const adminProps = { reload: resolved, notify: noop };
 
-describe('school Payments tab', () => {
+describe('school Fees & payments tab', () => {
   test('UX 1a: on a phone each payment is a card with its status and note; the table is for sm and up, Receipt not sticky', () => {
     const html = render(h(PaymentsTab, { ...schoolProps, data: schoolDashboard({ payments: [REJECTED] }) }));
     const cards = /<ul class="space-y-3 sm:hidden">(.*?)<\/ul>/.exec(html);
@@ -48,42 +48,42 @@ describe('school Payments tab', () => {
     assert.match(html, /<fieldset class="m-0 min-w-0 space-y-4 border-0 p-0">[\s\S]*id="method"[\s\S]*id="receipt"[\s\S]*<\/fieldset>/);
   });
 
-  test('correctness 2: no price anywhere and no student, one verified payment: "Overpaid", as on the Overview', () => {
+  test('correctness 2: no price anywhere and no student, one verified payment: "Overpaid", as in Your fees above it', () => {
     const data = schoolDashboard({ payments: [payment(2, 1, { amount_cents: 2000, status: 'verified', reviewed_at: T1 })] });
-    const html = textOf(render(h(PaymentsTab, { ...schoolProps, data })));
+    const fees = render(h(PaymentsTab, { ...schoolProps, data }));
+    const html = textOf(fees);
     assert.match(html, /How to pay Overpaid: USD 20\.00/);
     assert.equal(html.includes('The prices are not set yet'), false);
-    const overview = render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop }));
-    assert.deepEqual(statOf(overview, 'Overpaid'), { value: 'USD 20.00', note: 'You paid more than the total.' });
+    assert.deepEqual(statOf(fees, 'Overpaid'), { value: 'USD 20.00', note: 'You paid more than the total.' });
   });
 
-  test('UX 10: registrations without a price are mentioned where the amount is chosen, in the Overview\'s words', () => {
+  test('UX 10: registrations without a price are mentioned where the amount is chosen, in the words of Your fees', () => {
     const cats = categories({ 'fire-fighter-8-9': 5000 });
     const students = [student(1, 1, 'fire-fighter-8-9'), ...[2, 3, 4].map((n) => student(n, 1, 'drone'))];
     const html = textOf(render(h(PaymentsTab, { ...schoolProps, data: schoolDashboard({ cats, students }) })));
     assert.match(html, /Left to pay: USD 50\.00 Counts only categories with a price\. 3 more registrations have no price yet\./);
   });
-});
-
-describe('school Overview tab', () => {
-  test('UX 1b: a rejected payment with no later receipt is shown first, with its note and a way to Payments', () => {
-    const html = render(h(OverviewTab, { data: schoolDashboard({ payments: [REJECTED] }), onAddFirst: noop, onShowPayments: noop }));
-    assert.match(textOf(html), /^Your payment of USD 120\.50 was rejected: "Wrong amount"\. Open Payments to send the receipt again\. Open Payments/);
-    assert.match(html, /<button type="button" class="[^"]*">Open Payments<\/button>/);
-    // Answered: a receipt sent after the rejection.
-    const later = payment(3, 1, { created_at: '2026-11-22T08:00:00.000Z' });
-    const answered = render(h(OverviewTab, { data: schoolDashboard({ payments: [REJECTED, later] }), onAddFirst: noop, onShowPayments: noop }));
-    assert.equal(textOf(answered).includes('was rejected'), false);
-  });
 
   test('correctness 6: each figure judged by its label (verified, not verified yet, left to pay)', () => {
     const cats = categories({ 'fire-fighter-8-9': 10000 });
     const payments = [payment(4, 1, { amount_cents: 6000, status: 'verified', reviewed_at: T1 }), payment(5, 1, { amount_cents: 4000 })];
-    const html = render(h(OverviewTab, { data: schoolDashboard({ cats, students: [student(1, 1, 'fire-fighter-8-9'), student(2, 1, 'fire-fighter-8-9')], payments }), onAddFirst: noop, onShowPayments: noop }));
+    const html = render(h(PaymentsTab, { ...schoolProps, data: schoolDashboard({ cats, students: [student(1, 1, 'fire-fighter-8-9'), student(2, 1, 'fire-fighter-8-9')], payments }) }));
     assert.equal(statOf(html, 'Total to pay')?.value, 'USD 200.00');
     assert.equal(statOf(html, 'Paid (verified)')?.value, 'USD 60.00');
     assert.equal(statOf(html, 'Not verified yet')?.value, 'USD 40.00');
     assert.deepEqual(statOf(html, 'Left to pay'), { value: 'USD 140.00', note: 'USD 40.00 is not verified yet. When it is verified, you will have USD 100.00 left to pay.' });
+  });
+});
+
+describe('school Overview tab', () => {
+  test('UX 1b: a rejected payment with no later receipt is shown first, with its note and a way to Fees & payments', () => {
+    const html = render(h(OverviewTab, { data: schoolDashboard({ payments: [REJECTED] }), onAddFirst: noop, onShowPayments: noop }));
+    assert.match(textOf(html), /^Your payment receipt was rejected: "Wrong amount"\. Open Fees & payments to read why and send it again\. Open Fees & payments /);
+    assert.match(html, /<button type="button" class="[^"]*">Open Fees &amp; payments<\/button>/);
+    // Answered: a receipt sent after the rejection.
+    const later = payment(3, 1, { created_at: '2026-11-22T08:00:00.000Z' });
+    const answered = render(h(OverviewTab, { data: schoolDashboard({ payments: [REJECTED, later] }), onAddFirst: noop, onShowPayments: noop }));
+    assert.equal(textOf(answered).includes('was rejected'), false);
   });
 });
 
@@ -254,7 +254,8 @@ describe('shared parts', () => {
     assert.match(cls.btnPrimary, /hover:bg-blue-700/);
     assert.match(cls.authInput, /focus:ring-2 focus:ring-blue-500 focus:border-blue-500/);
     assert.match(cls.input, /placeholder-white\/50/);
-    assert.match(cls.tabUnderline, /^px-2 sm:px-4 /); // final review, finding 21: px-2.5 cut the Account tab at 360
+    // Final review, finding 21: px-2.5 cut the Account tab at 360; the longer "Fees & payments" needs 13 px text on a phone.
+    assert.match(cls.tabUnderline, /^px-1 sm:px-4 py-2\.5 text-\[13px\] sm:text-sm /);
     assert.match(cls.btnRow, /px-3 py-2 sm:px-2\.5 sm:py-1/);
     // No page of the portal keeps a colour that failed the measurement.
     const root = join(process.cwd(), 'src/app/registration');

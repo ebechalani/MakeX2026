@@ -1,8 +1,9 @@
 'use client';
 
-// How to pay, the receipt form and the school's payments (design 5.3.7). One receipt is sent at a time: the button
-// and the fields stay disabled while an upload runs (near the 20-receipt cap, a second upload at the same time could be
-// refused). On a phone each payment is a card, so that its status and note are seen without scrolling sideways.
+// Fees & payments: the school's fees (FeesSummary.tsx), how to pay, the receipt form and the school's payments (design
+// 5.3.7). One receipt is sent at a time: the button and the fields stay disabled while an upload runs (near the
+// 20-receipt cap, a second upload at the same time could be refused). On a phone each payment is a card, so that its
+// status and note are seen without scrolling sideways.
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatDate, formatMoney, statementWords } from '@/lib/registration/format';
@@ -14,6 +15,7 @@ import CopyButton from '../CopyButton';
 import { api } from '../request';
 import { Badge, Field, Notice, ReceiptLink, cls, describedBy } from '../ui';
 import { TableFrame } from '../TableFrame';
+import FeesSummary from './FeesSummary';
 import { prepareReceipt } from './prepare-receipt';
 
 type FieldName = 'method' | 'amount' | 'paid_on' | 'reference' | 'receipt';
@@ -149,7 +151,7 @@ export default function PaymentsTab({ data, reload, notify }: {
 
   const s = data.statement;
   const w = s ? statementWords(s, currency) : null;
-  // Design 3.7: "not set yet" only when nothing is due while registrations wait for a price, as on the Overview
+  // Design 3.7: "not set yet" only when nothing is due while registrations wait for a price, as in Your fees above
   // (correctness review 2: a school with no students and no prices set read "not set yet" here and an amount there).
   const noPrice = s === null || w === null || (s.due_cents === 0 && s.unpriced_students > 0);
   const firstLine = noPrice || w === null ? S.noPrice : `${w.leftLabel}: ${w.left}`;
@@ -167,6 +169,8 @@ export default function PaymentsTab({ data, reload, notify }: {
 
   return (
     <div className="space-y-6">
+      <FeesSummary data={data} />
+
       <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
         <section className={cls.card}>
           <h2 className={cls.h2}>How to pay</h2>

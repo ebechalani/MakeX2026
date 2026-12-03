@@ -1,4 +1,4 @@
-// Dates, ages, categories, duplicates, statements and search. Pure and browser-safe: imports types and format only.
+// Dates, ages, categories and teams, duplicates, statements and search. Pure and browser-safe: imports types and format only.
 import { formatDate } from './format';
 import type { Account, Category, Payment, Settings, Statement, Student, WindowState } from './types';
 
@@ -175,6 +175,73 @@ export function studentKey(s: Pick<Student, 'account_id' | 'first_name' | 'last_
 /** Children, not registrations: a child in two categories of one school counts once. */
 export function countStudents(students: Pick<Student, 'account_id' | 'first_name' | 'last_name' | 'date_of_birth'>[]): number {
   return new Set(students.map(studentKey)).size;
+}
+
+/** A team name as teams are compared: NFC, lower case, whitespace runs collapsed, trimmed. No team name gives ''. */
+export function normTeamName(name: string | null): string {
+  return normName(name ?? '');
+}
+
+/** One category of a school's Overview (Students by category). */
+export interface RosterRow {
+  category_id: string;
+  label: string;          // categoryLabel, as in the statement's lines
+  students: number;       // registrations in the category
+  teams: string[];        // its team names, each in its first-seen spelling, sorted
+  without_team: number;   // registrations without a team name
+}
+export interface CategoryRoster {
+  rows: RosterRow[];
+  registrations: number;            // the rows' students added up
+  students: number;                 // children (countStudents): a child in two categories counts once
+  teams: number;                    // the rows' teams added up: a team belongs to one category
+  without_team: number;             // the rows' without_team added up
+  in_several_categories: number[];  // for each child in more than one category, its number of categories (ascending)
+}
+
+/**
+ * A school's students by category, for its Overview: the categories with at least one registration, in category order
+ * (an inactive category that still has students is kept), with their teams. A team is a team name in one category,
+ * compared with normTeamName: "Blue" in two categories is two teams. Students of an unknown category are left out, as in
+ * computeStatement.
+ */
+export function categoryRoster(
+  students: Pick<Student, 'account_id' | 'first_name' | 'last_name' | 'date_of_birth' | 'category_id' | 'team_name'>[],
+  categories: Category[],
+): CategoryRoster {
+  const known = new Set(categories.map((c) => c.id));
+  const counted = students.filter((s) => known.has(s.category_id));
+  const rows: RosterRow[] = [];
+  for (const c of sortCategories(categories)) {
+    const inCategory = counted.filter((s) => s.category_id === c.id);
+    if (inCategory.length === 0) continue;
+    const teams = new Map<string, string>(); // compared name → first-seen spelling
+    let withoutTeam = 0;
+    for (const s of inCategory) {
+      const key = normTeamName(s.team_name);
+      if (key === '') withoutTeam += 1;
+      else if (!teams.has(key)) teams.set(key, (s.team_name ?? '').trim().replace(/\s+/g, ' '));
+    }
+    rows.push({
+      category_id: c.id, label: categoryLabel(c), students: inCategory.length,
+      teams: [...teams.values()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' })), without_team: withoutTeam,
+    });
+  }
+  const categoriesOf = new Map<string, Set<string>>(); // child → its categories
+  for (const s of counted) {
+    const key = studentKey(s);
+    categoriesOf.set(key, (categoriesOf.get(key) ?? new Set<string>()).add(s.category_id));
+  }
+  let registrations = 0, teams = 0, withoutTeam = 0;
+  for (const r of rows) {
+    registrations += r.students;
+    teams += r.teams.length;
+    withoutTeam += r.without_team;
+  }
+  return {
+    rows, registrations, students: countStudents(counted), teams, without_team: withoutTeam,
+    in_several_categories: [...categoriesOf.values()].map((set) => set.size).filter((n) => n > 1).sort((a, b) => a - b),
+  };
 }
 
 export type Duplicate = { kind: 'same_category' | 'other_category'; existing: Student };

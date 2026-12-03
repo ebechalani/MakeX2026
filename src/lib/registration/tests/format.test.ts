@@ -146,7 +146,7 @@ describe('WhatsApp', () => {
   test('paymentRejected adds a full stop only when needed', () => {
     const rejected = (note: string) => WA.paymentRejected(ACCOUNT, { ...PAYMENT, status: 'rejected', review_note: note }, 'USD');
     assert.equal(rejected('Wrong amount'), 'Hello Sam Coach, your payment of USD 120.50 made on 1 December 2026 (Whish Money) could '
-      + 'not be verified: Wrong amount. Please see the Payments tab. MakeX Lebanon');
+      + 'not be verified: Wrong amount. Please see the Fees & payments tab. MakeX Lebanon');
     assert.ok(rejected('Wrong amount!').includes('could not be verified: Wrong amount! Please see'));
     assert.ok(rejected('Is it ours?').includes(': Is it ours? Please'));
     assert.ok(rejected('Sent twice.').includes(': Sent twice. Please'));
