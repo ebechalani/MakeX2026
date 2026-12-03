@@ -18,7 +18,7 @@ function bad<T>(c: Check<T>, field: string, error: string): void {
 const S = {
   orgName: 'Enter the name of the school or club (2 to 120 characters).',
   orgType: 'Choose School or Club.',
-  contactName: "Enter the contact person's full name (2 to 80 characters, letters only).",
+  contactName: "Enter the contact person's full name (2 to 80 characters: letters, spaces, hyphens and apostrophes).",
   phone: 'Enter a phone number with 7 to 15 digits, for example +961 3 123 456.',
   email: 'Enter a valid e-mail address, for example name@example.com.',
   username: 'Choose a username of 3 to 32 characters: lowercase letters, digits, dot (.), dash (-) or underscore (_).',
@@ -28,8 +28,9 @@ const S = {
   pwEasy: 'This password is too easy to guess. Choose another one.',
   consent: 'Please confirm that the parents or guardians agreed.',
   login: 'Enter your username and password.',
-  firstName: "Enter the student's first name (letters only, at most 60 characters).",
-  lastName: "Enter the student's last name (letters only, at most 60 characters).",
+  loginUsername: 'This is not a username. Use the username you chose when you signed up (letters, digits, dot, dash or underscore, no spaces), not your e-mail address.',
+  firstName: "Enter the student's first name (letters, spaces, hyphens and apostrophes; at most 60 characters).",
+  lastName: "Enter the student's last name (letters, spaces, hyphens and apostrophes; at most 60 characters).",
   dob: 'Enter the date of birth.',
   category: 'Choose a category.',
   team: 'The team name can have at most 60 characters.',
@@ -50,7 +51,7 @@ const S = {
   sortOrder: 'The display order must be a whole number from 0 to 999.',
   invalid: 'The request is not valid.',
   referenceDate: 'Enter the reference date for ages (between 2020 and 2035).',
-  closingDate: 'Enter a valid closing date, or leave it empty.',
+  closingDate: 'Enter a valid closing date (between 2020 and 2035), or leave it empty.',
   currency: 'Choose USD or EUR.',
   details: 'This text can have at most 1000 characters.',
   contactDetails: 'Enter how schools can contact you, for example a WhatsApp number (at most 300 characters).',
@@ -68,6 +69,13 @@ const GOOD_SETTINGS = { contact_details: 'WhatsApp +961 3 123 456', registration
 const GOOD_CATEGORY = { name: 'Fire Cadet', min_age: 4, max_age: 5, price: '', active: true, sort_order: 10 };
 const GOOD_PAYMENT = { method: 'omt', amount: '120.50', paid_on: '2027-01-20', reference: 'OMT-1' };
 const INVISIBLE = ['\u202E', '\u200B', '\u200E', '\u061C', '\uFEFF'];
+/** Lead decision E5: a hidden character in a one-line field gets the C8 wording with the field's name. */
+const hidden = (what: string) => `${what} contains a hidden character (often copied with the text). Type it again.`;
+const H = {
+  orgName: hidden('The name of the school or club'), contactName: hidden("The contact person's name"), phone: hidden('The phone number'),
+  email: hidden('The e-mail address'), firstName: hidden('The first name'), lastName: hidden('The last name'), team: hidden('The team name'),
+  parentPhone: hidden("The parent's phone number"), reference: hidden('The reference'), categoryName: hidden('The category name'),
+};
 
 describe('cleaning helpers', () => {
   test('cleanLine, cleanMultiline, normaliseUsername', () => {
@@ -111,7 +119,8 @@ describe('sign-up (validateSignup and validateNewPassword)', () => {
   test('org_name', () => {
     ok(validateSignup({ ...GOOD_SIGNUP, org_name: 'AB' }));
     ok(validateSignup({ ...GOOD_SIGNUP, org_name: 'x'.repeat(120) }));
-    for (const v of ['', 'A', ' A ', 'x'.repeat(121), 'Demo\u202ESchool', 5]) bad(validateSignup({ ...GOOD_SIGNUP, org_name: v }), 'org_name', S.orgName);
+    for (const v of ['', 'A', ' A ', 'x'.repeat(121), 5]) bad(validateSignup({ ...GOOD_SIGNUP, org_name: v }), 'org_name', S.orgName);
+    bad(validateSignup({ ...GOOD_SIGNUP, org_name: 'Demo\u202ESchool' }), 'org_name', H.orgName);
   });
   test('org_type', () => {
     assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, org_type: 'club' })).org_type, 'club');
@@ -119,9 +128,10 @@ describe('sign-up (validateSignup and validateNewPassword)', () => {
   });
   test('contact_name', () => {
     assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, contact_name: ' Jean-Paul  O’Brien ' })).contact_name, 'Jean-Paul O’Brien');
-    for (const v of ['S', 'Sam2', '-Sam', 'x'.repeat(81), 'Sam\u200BCoach']) {
+    for (const v of ['S', 'Sam2', '-Sam', 'x'.repeat(81)]) {
       bad(validateSignup({ ...GOOD_SIGNUP, contact_name: v }), 'contact_name', S.contactName);
     }
+    bad(validateSignup({ ...GOOD_SIGNUP, contact_name: 'Sam\u200BCoach' }), 'contact_name', H.contactName);
   });
   test('phone', () => {
     const phone = (v: string) => ok(validateSignup({ ...GOOD_SIGNUP, phone: v })).phone;
@@ -130,14 +140,17 @@ describe('sign-up (validateSignup and validateNewPassword)', () => {
     assert.equal(phone('00961 3 123456'), '+9613123456');
     assert.equal(phone('٠٣ ١٢٣ ٤٥٦'), '03123456');
     assert.equal(phone('(03) 123.456'), '03123456');
-    for (const v of ['123', '+961abc', '', '+9613123456789012', '03\u202A123456']) bad(validateSignup({ ...GOOD_SIGNUP, phone: v }), 'phone', S.phone);
+    // Phones review, finding 2: direction marks (a number copied from a phone's contacts) are removed first.
+    assert.equal(phone('03\u202A123456'), '03123456');
+    for (const v of ['123', '+961abc', '', '+9613123456789012']) bad(validateSignup({ ...GOOD_SIGNUP, phone: v }), 'phone', S.phone);
   });
   test('email', () => {
     assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, email: 'Name@Example.COM' })).email, 'name@example.com');
     const long = `${'a'.repeat(245)}@ex.com.lb`; // 255 characters
-    for (const v of ['a@b.co?bcc=x@evil.example', 'a@b', 'a b@c.de', '', long, 'name@example.com\uFEFF']) {
+    for (const v of ['a@b.co?bcc=x@evil.example', 'a@b', 'a b@c.de', '', long]) {
       bad(validateSignup({ ...GOOD_SIGNUP, email: v }), 'email', S.email);
     }
+    bad(validateSignup({ ...GOOD_SIGNUP, email: 'name@example.com\uFEFF' }), 'email', H.email);
   });
   test('username', () => {
     assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, username: 'Demo-School ' })).username, 'demo-school');
@@ -181,7 +194,7 @@ describe('log-in (validateLogin)', () => {
     assert.deepEqual(ok(validateLogin({ username: ' SCHOOL1 ', password: ' x ', extra: 1 })), { username: 'school1', password: ' x ' });
   });
   test('refusals', () => {
-    bad(validateLogin({ username: 'ab', password: 'secret' }), 'username', S.login);
+    bad(validateLogin({ username: 'ab', password: 'secret' }), 'username', S.loginUsername);
     bad(validateLogin({ password: 'secret' }), 'username', S.login);
     bad(validateLogin({ username: 'school1', password: '' }), 'password', S.login);
     bad(validateLogin({ username: 'school1', password: 'x'.repeat(201) }), 'password', S.login);
@@ -202,10 +215,11 @@ describe('students (validateStudent)', () => {
     for (const name of ['محمد', 'Jean-Paul', 'O’Brien', "O'Brien", 'Anne-Marie St. John', 'Zoë', 'A', 'J.']) {
       assert.equal(ok(validateStudent({ ...GOOD_STUDENT, first_name: name }, CTX)).first_name, name);
     }
-    for (const v of ['Ali2', '-Ali', "Ali'", '', ' ', 'x'.repeat(61), ...INVISIBLE.map((c) => `Ali${c}Haddad`)]) {
+    for (const v of ['Ali2', '-Ali', "Ali'", '', ' ', 'x'.repeat(61)]) {
       bad(validateStudent({ ...GOOD_STUDENT, first_name: v }, CTX), 'first_name', S.firstName);
     }
-    for (const c of INVISIBLE) bad(validateStudent({ ...GOOD_STUDENT, last_name: `Had${c}dad` }, CTX), 'last_name', S.lastName);
+    for (const c of INVISIBLE) bad(validateStudent({ ...GOOD_STUDENT, first_name: `Ali${c}Haddad` }, CTX), 'first_name', H.firstName);
+    for (const c of INVISIBLE) bad(validateStudent({ ...GOOD_STUDENT, last_name: `Had${c}dad` }, CTX), 'last_name', H.lastName);
     bad(validateStudent({ ...GOOD_STUDENT, last_name: 'Haddad3' }, CTX), 'last_name', S.lastName);
   });
   test('date_of_birth: missing, invalid and out of range', () => {
@@ -233,7 +247,7 @@ describe('students (validateStudent)', () => {
     assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: '   ', parent_phone: null }, CTX)).team_name, null);
     assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: 'x'.repeat(60) }, CTX)).team_name, 'x'.repeat(60));
     bad(validateStudent({ ...GOOD_STUDENT, team_name: 'x'.repeat(61) }, CTX), 'team_name', S.team);
-    bad(validateStudent({ ...GOOD_STUDENT, team_name: 'Blue\u202ETeam' }, CTX), 'team_name', S.team);
+    bad(validateStudent({ ...GOOD_STUDENT, team_name: 'Blue\u202ETeam' }, CTX), 'team_name', H.team);
     for (const v of ['123', '+961abc', '0312345678901234']) bad(validateStudent({ ...GOOD_STUDENT, parent_phone: v }, CTX), 'parent_phone', S.parentPhone);
   });
 });
@@ -327,6 +341,12 @@ describe('settings (validateSettings)', () => {
     assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, closing_date: '2027-03-01' })).closing_date, '2027-03-01');
     assert.equal(ok(validateSettings({ ...GOOD_SETTINGS, closing_date: null })).closing_date, null);
     for (const v of ['2027-02-30', 'soon', undefined]) bad(validateSettings({ ...GOOD_SETTINGS, closing_date: v }), 'closing_date', S.closingDate);
+    // Data review, finding 8: the same years as the reference date; year 0 is not a date in Postgres.
+    for (const v of ['0000-01-01', '0202-03-01', '2019-12-31', '2036-01-01']) {
+      bad(validateSettings({ ...GOOD_SETTINGS, closing_date: v }), 'closing_date', S.closingDate);
+    }
+    ok(validateSettings({ ...GOOD_SETTINGS, closing_date: '2020-01-01' }));
+    ok(validateSettings({ ...GOOD_SETTINGS, closing_date: '2035-12-31' }));
     for (const v of ['2019-12-31', '2036-01-01', 'x', '']) bad(validateSettings({ ...GOOD_SETTINGS, reference_date: v }), 'reference_date', S.referenceDate);
     ok(validateSettings({ ...GOOD_SETTINGS, reference_date: '2020-01-01' }));
     ok(validateSettings({ ...GOOD_SETTINGS, reference_date: '2035-12-31' }));
@@ -367,11 +387,11 @@ describe('lone UTF-16 surrogates (Postgres refuses such text: the route would an
   });
   test('every free-text field refuses one with its sentence; an emoji is fine', () => {
     for (const lone of LONE) {
-      bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo ${lone} School` }), 'org_name', S.orgName);
-      bad(validateStudent({ ...GOOD_STUDENT, team_name: `Team ${lone}` }, CTX), 'team_name', S.team);
-      bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT ${lone}` }, { today: '2027-01-20' }), 'reference', S.reference);
+      bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo ${lone} School` }), 'org_name', H.orgName);
+      bad(validateStudent({ ...GOOD_STUDENT, team_name: `Team ${lone}` }, CTX), 'team_name', H.team);
+      bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT ${lone}` }, { today: '2027-01-20' }), 'reference', H.reference);
       bad(validateReview({ status: 'rejected', note: `Wrong ${lone} amount` }), 'note', S.noteHidden);
-      bad(validateCategory({ ...GOOD_CATEGORY, name: `Fire ${lone} Cadet` }), 'name', S.categoryName);
+      bad(validateCategory({ ...GOOD_CATEGORY, name: `Fire ${lone} Cadet` }), 'name', H.categoryName);
       bad(validateSettings({ ...GOOD_SETTINGS, bank_details: `IBAN ${lone}` }), 'bank_details', S.details);
       bad(validateSettings({ ...GOOD_SETTINGS, contact_details: `WhatsApp ${lone}` }), 'contact_details', S.contactDetails);
     }
@@ -384,5 +404,72 @@ describe('organiser password confirmation (validateAdminConfirm)', () => {
   test('a string of 1 to 200 characters', () => {
     assert.equal(ok(validateAdminConfirm({ admin_password: ' x ' })), ' x ');
     for (const v of ['', 'x'.repeat(201), undefined, 12345]) bad(validateAdminConfirm({ admin_password: v }), 'admin_password', S.adminPassword);
+  });
+});
+
+describe('final review: hidden characters (E5), phones copied from contacts, log-in, names', () => {
+  test('E5: a hidden character in a one-line field gets the C8 wording with the field name; length mistakes keep their sentence', () => {
+    for (const c of [...INVISIBLE, '\t', '\u0007', '\u2066']) {
+      bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo${c} School` }), 'org_name', H.orgName);
+      bad(validateSignup({ ...GOOD_SIGNUP, contact_name: `Sam${c} Coach` }), 'contact_name', H.contactName);
+      bad(validateSignup({ ...GOOD_SIGNUP, email: `coach${c}@example.org` }), 'email', H.email);
+      bad(validateStudent({ ...GOOD_STUDENT, first_name: `Ali${c}` }, CTX), 'first_name', H.firstName);
+      bad(validateStudent({ ...GOOD_STUDENT, last_name: `Had${c}dad` }, CTX), 'last_name', H.lastName);
+      bad(validateStudent({ ...GOOD_STUDENT, team_name: `Blue${c}Team` }, CTX), 'team_name', H.team);
+      bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT${c}-1` }, { today: '2027-01-20' }), 'reference', H.reference);
+      bad(validateCategory({ ...GOOD_CATEGORY, name: `Fire${c} Cadet` }), 'name', H.categoryName);
+    }
+    bad(validateStudent({ ...GOOD_STUDENT, first_name: 'x'.repeat(61) }, CTX), 'first_name', S.firstName);
+    bad(validateSignup({ ...GOOD_SIGNUP, org_name: 'x'.repeat(121) }), 'org_name', S.orgName);
+    bad(validateStudent({ ...GOOD_STUDENT, team_name: 'x'.repeat(61) }, CTX), 'team_name', S.team);
+    bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: 'x'.repeat(101) }, { today: '2027-01-20' }), 'reference', S.reference);
+  });
+  test('E5: in a name, a zero-width non-joiner or joiner (allowed elsewhere, for Persian and emoji) gets the same wording', () => {
+    for (const c of ['\u200C', '\u200D']) {
+      bad(validateStudent({ ...GOOD_STUDENT, first_name: `Sa${c}ra` }, CTX), 'first_name', H.firstName);
+      bad(validateStudent({ ...GOOD_STUDENT, last_name: `Had${c}` }, CTX), 'last_name', H.lastName);
+      bad(validateSignup({ ...GOOD_SIGNUP, contact_name: `Sam${c} Coach` }), 'contact_name', H.contactName);
+    }
+    const team = 'Robots \u{1F468}\u200D\u{1F4BB}';
+    assert.equal(ok(validateStudent({ ...GOOD_STUDENT, team_name: team }, CTX)).team_name, team);
+  });
+  test('blank filler letters and the other invisible format characters are hidden characters too (security review, nit 4)', () => {
+    const FILLERS = ['\u00AD', '\u034F', '\u115F', '\u1160', '\u17B4', '\u17B5', '\u180B', '\u180E', '\u180F', '\u2065', '\u206A', '\u206F',
+      '\u2800', '\u3164', '\uFFA0', '\uFFF9', '\uFFFB', '\u{1BCA0}', '\u{1D173}'];
+    for (const c of FILLERS) {
+      const code = `U+${c.codePointAt(0)?.toString(16).toUpperCase()}`;
+      assert.equal(FORBIDDEN_CHARS_RE.test(c), true, code);
+      bad(validateStudent({ ...GOOD_STUDENT, first_name: `${c}${c}` }, CTX), 'first_name', H.firstName);
+      bad(validateSignup({ ...GOOD_SIGNUP, contact_name: `Sam ${c}` }), 'contact_name', H.contactName);
+      bad(validateSignup({ ...GOOD_SIGNUP, org_name: `Demo School${c}` }), 'org_name', H.orgName);
+      bad(validateStudent({ ...GOOD_STUDENT, team_name: `Blue${c}` }, CTX), 'team_name', H.team);
+      bad(validatePaymentFields({ ...GOOD_PAYMENT, reference: `OMT${c}` }, { today: '2027-01-20' }), 'reference', H.reference);
+    }
+    // Still allowed: ZWNJ and ZWJ outside names, the emoji presentation selector, accents, Arabic with shadda and tatweel.
+    for (const v of ['\u200C', '\u200D', '\uFE0F', '\u00E9', 'e\u0301', 'مُحَمَّـد']) assert.equal(FORBIDDEN_CHARS_RE.test(v), false, v);
+  });
+  test("phones copied from a phone's contacts: direction marks are removed; other hidden characters get the C8 wording", () => {
+    for (const v of ['\u202D+961 3 555 199\u202C', '\u2066+961 3 555 199\u2069', '\u200F+961 3 555 199', '+961\u200E 3 555 199', '\u061C+961 3 555 199']) {
+      assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, phone: v })).phone, '+9613555199', JSON.stringify(v));
+      assert.equal(ok(validateStudent({ ...GOOD_STUDENT, parent_phone: v }, CTX)).parent_phone, '+9613555199', JSON.stringify(v));
+    }
+    for (const c of ['\u200B', '\uFEFF', '\u0007', '\t', '\u3164']) {
+      bad(validateSignup({ ...GOOD_SIGNUP, phone: `03${c}123456` }), 'phone', H.phone);
+      bad(validateStudent({ ...GOOD_STUDENT, parent_phone: `03${c}123456` }, CTX), 'parent_phone', H.parentPhone);
+    }
+    bad(validateStudent({ ...GOOD_STUDENT, parent_phone: '\u202D\u202C' }, CTX), 'parent_phone', S.parentPhone);
+  });
+  test('log-in: a username that cannot exist (an e-mail, a space, too short) gets its own sentence; an empty one the old sentence', () => {
+    for (const v of ['coach@example.org', 'Kestrel Zero', 'ab', 'x'.repeat(33), 'école']) {
+      bad(validateLogin({ username: v, password: 'secret' }), 'username', S.loginUsername);
+    }
+    for (const v of ['', '   ', undefined, 5]) bad(validateLogin({ username: v, password: 'secret' }), 'username', S.login);
+    bad(validateLogin({ username: 'coach@example.org', password: '' }), 'username', S.loginUsername);
+  });
+  test('a hyphen or an en dash pasted from a word processor becomes "-" in a name (phones review, finding 20)', () => {
+    for (const dash of ['\u2010', '\u2011', '\u2013']) {
+      assert.equal(ok(validateStudent({ ...GOOD_STUDENT, first_name: `Jean${dash}Paul` }, CTX)).first_name, 'Jean-Paul');
+      assert.equal(ok(validateSignup({ ...GOOD_SIGNUP, contact_name: `Anne${dash}Marie Haddad` })).contact_name, 'Anne-Marie Haddad');
+    }
   });
 });

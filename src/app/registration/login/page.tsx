@@ -68,7 +68,10 @@ export default function LoginPage() {
           <div>
             <label htmlFor="username" className={cls.authLabel}>Username</label>
             <input id="username" name="username" type="text" autoComplete="username" autoCapitalize="none" autoCorrect="off"
-              spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} className={cls.authInput} />
+              spellCheck={false} value={username} aria-describedby="username-hint" onChange={(e) => setUsername(e.target.value)}
+              className={cls.authInput} />
+            {/* Returning users often type the e-mail they gave at sign-up (final review, finding 3). */}
+            <p id="username-hint" className="mt-1.5 text-xs text-slate-400">The username you chose when you signed up (not your e-mail).</p>
           </div>
           <div>
             <label htmlFor="password" className={cls.authLabel}>Password</label>

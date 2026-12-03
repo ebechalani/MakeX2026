@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { formatDate } from '@/lib/registration/format';
 import type { SchoolDashboard, WindowState } from '@/lib/registration/types';
 import { api } from '../request';
-import { Notice, PageHeader, TabPanel, Tabs, cls } from '../ui';
+import { Notice, PageHeader, TabPanel, Tabs, cls, onShownAgain, scrollBehavior } from '../ui';
 import AccountTab from './AccountTab';
 import OverviewTab from './OverviewTab';
 import PaymentsTab from './PaymentsTab';
@@ -46,26 +46,33 @@ export default function DashboardPage() {
   const noticeRef = useRef<HTMLDivElement>(null);
 
   // GET the dashboard. A 401 before any data means "not logged in"; after, the session ended (7 days, a reset by
-  // the organiser, a password change on another device). Resolves to true when the dashboard was loaded.
-  const reload = useCallback(async (): Promise<boolean> => {
+  // the organiser, a password change on another device). Resolves to the dashboard, or to null when it was not loaded.
+  // `quiet`: a check that nobody asked for (the page shown again) leaves any other error unsaid.
+  const load = useCallback(async (quiet: boolean): Promise<SchoolDashboard | null> => {
     const r = await api<SchoolDashboard>('/api/registration/school');
     if (r.ok) {
       loadedOnce.current = true;
       setData(r.data);
       setLoadError(null);
-      return true;
+      return r.data;
     }
     if (r.status === 401) {
       router.replace(loadedOnce.current ? '/registration/login?expired=1' : '/registration/login');
-      return false;
+      return null;
     }
-    setLoadError(r.error);
-    return false;
+    if (!quiet) setLoadError(r.error);
+    return null;
   }, [router]);
+  const reload = useCallback(() => load(false), [load]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // Lead decision E6: back on this tab after another tab or app, ask the server again. A session that ended meanwhile
+  // (log-out in another tab, a reset by the organiser) takes the person to the log-in page before they type anything,
+  // and an open student form gets the categories as they are now (E4 point 4).
+  useEffect(() => onShownAgain(document, () => void load(true)), [load]);
 
   // A page restored from the back/forward cache shows what it showed when the person left. Ask the server again, so that
   // a session that ended meanwhile (log-out in another tab, a reset by the organiser, expiry) clears the screen.
@@ -79,7 +86,7 @@ export default function DashboardPage() {
 
   // The notice sits under the tabs, often far above the button that was pressed: bring it into view.
   useEffect(() => {
-    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
   }, [notice]);
 
   // The cookie is HttpOnly: only the server's answer can remove it. When the log-out fails, ask the server whether the
@@ -122,7 +129,10 @@ export default function DashboardPage() {
   }
 
   if (data.account.status !== 'approved') {
-    return <StatusScreen data={data} onReload={reload} onLogout={logout} loadError={loadError} logoutError={logoutError} />;
+    return (
+      <StatusScreen data={data} onReload={async () => (await reload()) !== null} onLogout={logout} loadError={loadError}
+        logoutError={logoutError} />
+    );
   }
 
   const banner = windowNotice(data.window, data.settings.contact_details.trim());

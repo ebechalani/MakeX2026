@@ -79,7 +79,7 @@ export function freshIp(): string {
 export function runtimeAdminPassword(): string {
   for (;;) {
     const value = randomBytes(18).toString('base64url');
-    if (!value.toLowerCase().includes('makex')) return value;
+    if (!value.toLowerCase().includes('makex') && new Set(value).size >= 10) return value;
   }
 }
 

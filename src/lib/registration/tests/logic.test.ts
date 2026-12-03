@@ -369,5 +369,7 @@ describe('dates', () => {
     assert.equal(isIsoDate('2027-2-3'), false);
     assert.equal(isIsoDate('2027-13-01'), false);
     assert.equal(isIsoDate(' 2027-01-01'), false);
+    assert.equal(isIsoDate('0000-01-01'), false, 'Postgres has no year 0 (data review, finding 8)');
+    assert.equal(isIsoDate('0001-01-01'), true);
   });
 });

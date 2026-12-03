@@ -15,7 +15,7 @@ type FieldName = 'current_password' | 'new_password' | 'new_password_repeat';
 type Errors = Partial<Record<FieldName, string>>;
 const FIELDS: readonly FieldName[] = ['current_password', 'new_password', 'new_password_repeat'];
 const isField = (f: string | undefined): f is FieldName => f !== undefined && (FIELDS as readonly string[]).includes(f);
-const NEW_PASSWORD_HINT = 'At least 8 characters. Use a new password, not the one of the MakeX Academy portal or of another site.';
+const NEW_PASSWORD_HINT = 'At least 8 characters. Use a new password: not your MakeX Academy password, and not a password you use on another site.';
 
 export default function AccountTab({ data, notify }: { data: SchoolDashboard; notify: (text: string | null) => void }) {
   const router = useRouter();

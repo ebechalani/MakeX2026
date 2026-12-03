@@ -65,18 +65,25 @@ export function exportSheets(students: Student[], accounts: Account[], categorie
   return out;
 }
 
+/** NFKD without combining marks, lower case, runs of other characters as `-`, at most 40 characters (may be empty). */
+function bareSlug(name: string): string {
+  return name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+}
+
 /** NFKD without combining marks, lower case, runs of other characters as `-`, at most 40 characters; empty → `school`. */
 export function fileSlug(name: string): string {
-  const slug = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
+  const slug = bareSlug(name);
   return slug === '' ? 'school' : slug;
 }
 
 /**
  * `MakeX_2027_${category code or all-categories}[_${school slug}][_filtered]_${today}.xlsx`, after the active filters.
  * `filtered` is set when a search or "Approved accounts only" narrows the rows, so that two different files never share a
- * name (correctness review of the pages, finding 5).
+ * name (correctness review of the pages, finding 5). A school name with no Latin letter (Arabic only) gives no slug: the
+ * account's username stands in for it, so that two such schools never share a file name (final review, finding 22).
  */
-export function exportFileName(today: string, categoryCode?: string, orgName?: string, filtered = false): string {
-  return `MakeX_2027_${categoryCode ?? 'all-categories'}${orgName ? `_${fileSlug(orgName)}` : ''}${filtered ? '_filtered' : ''}_${today}.xlsx`;
+export function exportFileName(today: string, categoryCode?: string, orgName?: string, filtered = false, username?: string): string {
+  const school = orgName ? `_${bareSlug(orgName) || (username ? bareSlug(username) : '') || 'school'}` : '';
+  return `MakeX_2027_${categoryCode ?? 'all-categories'}${school}${filtered ? '_filtered' : ''}_${today}.xlsx`;
 }

@@ -14,10 +14,15 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 /**
  * Control characters, zero-width and invisible characters, direction marks and overrides: they let two names look the
- * same. Also a lone UTF-16 surrogate (\p{Cs} with the u flag never matches a pair, so emoji pass): JSON can carry one,
- * and Postgres refuses it, which would end the request with a 500.
+ * same. Also the blank "filler" letters (U+115F, U+1160, U+3164, U+FFA0), the soft hyphen, the blank Braille pattern and the
+ * other invisible format characters (security review, nit 4). U+200C and U+200D stay allowed: Persian script and emoji
+ * need them (names refuse them through the name pattern). Also a lone UTF-16 surrogate (\p{Cs} with the u flag never
+ * matches a pair, so emoji pass): JSON can carry one, and Postgres refuses it, which would end the request with a 500.
  */
-export const FORBIDDEN_CHARS_RE = /[\p{Cc}\p{Cs}\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u;
+export const FORBIDDEN_CHARS_RE =
+  /[\p{Cc}\p{Cs}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\u2800\u3164\uFEFF\uFFA0\uFFF0-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}]/u;
+/** Direction marks, embeddings and isolates: a phone number copied from a phone's contacts carries them (phones review, finding 2). */
+const DIRECTION_MARKS_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 const NAME_RE = /^[\p{L}\p{M}](?:[\p{L}\p{M} .'’-]*[\p{L}\p{M}.])?$/u;
 const PHONE_RE = /^\+?\d{7,15}$/;
@@ -26,7 +31,7 @@ const AMOUNT_RE = /^(\d{1,9})(?:[.,\u066B](\d{1,2}))?$/;
 const S = {
   orgName: 'Enter the name of the school or club (2 to 120 characters).',
   orgType: 'Choose School or Club.',
-  contactName: "Enter the contact person's full name (2 to 80 characters, letters only).",
+  contactName: "Enter the contact person's full name (2 to 80 characters: letters, spaces, hyphens and apostrophes).",
   phone: 'Enter a phone number with 7 to 15 digits, for example +961 3 123 456.',
   email: 'Enter a valid e-mail address, for example name@example.com.',
   username: 'Choose a username of 3 to 32 characters: lowercase letters, digits, dot (.), dash (-) or underscore (_).',
@@ -36,8 +41,9 @@ const S = {
   pwEasy: 'This password is too easy to guess. Choose another one.',
   consent: 'Please confirm that the parents or guardians agreed.',
   login: 'Enter your username and password.',
-  firstName: "Enter the student's first name (letters only, at most 60 characters).",
-  lastName: "Enter the student's last name (letters only, at most 60 characters).",
+  loginUsername: 'This is not a username. Use the username you chose when you signed up (letters, digits, dot, dash or underscore, no spaces), not your e-mail address.',
+  firstName: "Enter the student's first name (letters, spaces, hyphens and apostrophes; at most 60 characters).",
+  lastName: "Enter the student's last name (letters, spaces, hyphens and apostrophes; at most 60 characters).",
   dob: 'Enter the date of birth.',
   category: 'Choose a category.',
   team: 'The team name can have at most 60 characters.',
@@ -58,11 +64,26 @@ const S = {
   sortOrder: 'The display order must be a whole number from 0 to 999.',
   invalid: 'The request is not valid.',
   referenceDate: 'Enter the reference date for ages (between 2020 and 2035).',
-  closingDate: 'Enter a valid closing date, or leave it empty.',
+  closingDate: 'Enter a valid closing date (between 2020 and 2035), or leave it empty.',
   currency: 'Choose USD or EUR.',
   details: 'This text can have at most 1000 characters.',
   contactDetails: 'Enter how schools can contact you, for example a WhatsApp number (at most 300 characters).',
   adminPassword: 'Enter your organiser password.',
+} as const;
+
+/** Lead decision E5: a hidden character in a one-line field gets the wording of C8 (the review note) with the field's name. */
+const hidden = (what: string) => `${what} contains a hidden character (often copied with the text). Type it again.`;
+const H = {
+  orgName: hidden('The name of the school or club'),
+  contactName: hidden("The contact person's name"),
+  phone: hidden('The phone number'),
+  email: hidden('The e-mail address'),
+  firstName: hidden('The first name'),
+  lastName: hidden('The last name'),
+  team: hidden('The team name'),
+  parentPhone: hidden("The parent's phone number"),
+  reference: hidden('The reference'),
+  categoryName: hidden('The category name'),
 } as const;
 
 type Failure = { ok: false; field: string; error: string };
@@ -102,19 +123,25 @@ export function normaliseUsername(v: unknown): string {
   return typeof v === 'string' ? v.trim().toLowerCase() : '';
 }
 
-/** One line of text: no forbidden character, then cleanLine, then a length in code points. */
-function lineText(raw: unknown, field: string, error: string, min: number, max: number): Check<string> {
-  if (hasForbidden(raw)) return fail(field, error);
+/** One line of text: no forbidden character (its own sentence, E5), then cleanLine, then a length in code points. */
+function lineText(raw: unknown, field: string, error: string, hiddenError: string, min: number, max: number): Check<string> {
+  if (hasForbidden(raw)) return fail(field, hiddenError);
   const v = cleanLine(raw);
   const n = len(v);
   return n < min || n > max ? fail(field, error) : { ok: true, value: v };
 }
 
-/** A person's name: lineText plus the name pattern (letters of any script, inner spaces, . ' ’ -). */
-function personName(raw: unknown, field: string, error: string, min: number, max: number): Check<string> {
-  const c = lineText(raw, field, error, min, max);
+/**
+ * A person's name: lineText plus the name pattern (letters of any script, inner spaces, . ' ’ -). A hyphen or an en dash
+ * pasted from a word processor becomes "-". A zero-width non-joiner or joiner fails the pattern with the hidden-character
+ * sentence (E5).
+ */
+function personName(raw: unknown, field: string, error: string, hiddenError: string, min: number, max: number): Check<string> {
+  const c = lineText(raw, field, error, hiddenError, min, max);
   if (!c.ok) return c;
-  return NAME_RE.test(c.value) ? c : fail(field, error);
+  const v = c.value.replace(/[\u2010\u2011\u2013]/g, '-');
+  if (NAME_RE.test(v)) return { ok: true, value: v };
+  return fail(field, /[\u200C\u200D]/.test(v) ? hiddenError : error);
 }
 
 /** Multi-line text: \n is the only control character kept (a tab becomes a space), at most 20 lines, a length in code points. */
@@ -126,12 +153,18 @@ function multilineText(raw: unknown, field: string, error: string, min: number, 
   return { ok: true, value: v };
 }
 
-/** Phone rule: Arabic digits to ASCII, spaces and - ( ) . \ / removed, a leading 00 becomes +, then 7 to 15 digits. */
-function cleanPhone(raw: unknown): string | null {
-  if (typeof raw !== 'string' || FORBIDDEN_CHARS_RE.test(raw)) return null;
-  let s = toAsciiDigits(raw.normalize('NFC')).replace(/[\s\-().\\/]/g, '');
+/**
+ * Phone rule: direction marks removed (only + and digits are kept, so they can hide nothing), then any other hidden
+ * character is refused with its own sentence; Arabic digits to ASCII, spaces and - ( ) . \ / removed, a leading 00
+ * becomes +, then 7 to 15 digits.
+ */
+function phoneField(raw: unknown, field: string, error: string, hiddenError: string): Check<string> {
+  if (typeof raw !== 'string') return fail(field, error);
+  const unmarked = raw.replace(DIRECTION_MARKS_RE, '');
+  if (FORBIDDEN_CHARS_RE.test(unmarked)) return fail(field, hiddenError);
+  let s = toAsciiDigits(unmarked.normalize('NFC')).replace(/[\s\-().\\/]/g, '');
   if (s.startsWith('00')) s = `+${s.slice(2)}`;
-  return PHONE_RE.test(s) ? s : null;
+  return PHONE_RE.test(s) ? { ok: true, value: s } : fail(field, error);
 }
 
 function isEmpty(raw: unknown): boolean {
@@ -172,18 +205,19 @@ export function validateNewPassword(password: unknown, username: string, field =
 
 /** Sign-up fields (consent required; the honeypot `website` is checked by the route first). */
 export function validateSignup(b: object): Check<Omit<SignupInput, 'consent' | 'website'>> {
-  const orgName = lineText(get(b, 'org_name'), 'org_name', S.orgName, 2, 120);
+  const orgName = lineText(get(b, 'org_name'), 'org_name', S.orgName, H.orgName, 2, 120);
   if (!orgName.ok) return orgName;
   const rawType = get(b, 'org_type');
   if (rawType !== 'school' && rawType !== 'club') return fail('org_type', S.orgType);
   const orgType: OrgType = rawType;
-  const contactName = personName(get(b, 'contact_name'), 'contact_name', S.contactName, 2, 80);
+  const contactName = personName(get(b, 'contact_name'), 'contact_name', S.contactName, H.contactName, 2, 80);
   if (!contactName.ok) return contactName;
-  const phone = cleanPhone(get(b, 'phone'));
-  if (phone === null) return fail('phone', S.phone);
+  const phone = phoneField(get(b, 'phone'), 'phone', S.phone, H.phone);
+  if (!phone.ok) return phone;
   const rawEmail = get(b, 'email');
+  if (hasForbidden(rawEmail)) return fail('email', H.email);
   const email = cleanLine(rawEmail).toLowerCase();
-  if (hasForbidden(rawEmail) || email.length > 254 || !EMAIL_RE.test(email)) return fail('email', S.email);
+  if (email.length > 254 || !EMAIL_RE.test(email)) return fail('email', S.email);
   const username = normaliseUsername(get(b, 'username'));
   if (!USERNAME_RE.test(username)) return fail('username', S.username);
   const password = validateNewPassword(get(b, 'password'), username, 'password');
@@ -191,15 +225,20 @@ export function validateSignup(b: object): Check<Omit<SignupInput, 'consent' | '
   if (get(b, 'consent') !== true) return fail('consent', S.consent);
   return {
     ok: true,
-    value: { org_name: orgName.value, org_type: orgType, contact_name: contactName.value, phone, email, username,
+    value: { org_name: orgName.value, org_type: orgType, contact_name: contactName.value, phone: phone.value, email, username,
       password: password.value },
   };
 }
 
-/** School log-in: the normalised username must match USERNAME_RE, and the password has 1 to 200 characters. */
+/**
+ * School log-in: the normalised username must match USERNAME_RE, and the password has 1 to 200 characters. A username
+ * that is typed but can never exist (an e-mail address, a space) gets its own sentence (phones review, finding 3); it
+ * says nothing about which accounts exist.
+ */
 export function validateLogin(b: object): Check<LoginInput> {
   const username = normaliseUsername(get(b, 'username'));
-  if (!USERNAME_RE.test(username)) return fail('username', S.login);
+  if (username === '') return fail('username', S.login);
+  if (!USERNAME_RE.test(username)) return fail('username', S.loginUsername);
   const password = get(b, 'password');
   if (typeof password !== 'string' || password.length < 1 || password.length > 200) return fail('password', S.login);
   return { ok: true, value: { username, password } };
@@ -207,9 +246,9 @@ export function validateLogin(b: object): Check<LoginInput> {
 
 /** Student fields. The route then checks that the category exists (and is active for a school) and the age. */
 export function validateStudent(b: object, ctx: { today: string; referenceDate: string }): Check<StudentFields> {
-  const first = personName(get(b, 'first_name'), 'first_name', S.firstName, 1, 60);
+  const first = personName(get(b, 'first_name'), 'first_name', S.firstName, H.firstName, 1, 60);
   if (!first.ok) return first;
-  const last = personName(get(b, 'last_name'), 'last_name', S.lastName, 1, 60);
+  const last = personName(get(b, 'last_name'), 'last_name', S.lastName, H.lastName, 1, 60);
   if (!last.ok) return last;
   const rawDob = get(b, 'date_of_birth');
   const dob = typeof rawDob === 'string' ? rawDob.trim() : '';
@@ -223,15 +262,16 @@ export function validateStudent(b: object, ctx: { today: string; referenceDate: 
   const rawTeam = get(b, 'team_name');
   let team: string | null = null;
   if (!isEmpty(rawTeam)) {
-    const t = lineText(rawTeam, 'team_name', S.team, 0, 60);
+    const t = lineText(rawTeam, 'team_name', S.team, H.team, 0, 60);
     if (!t.ok) return t;
     team = t.value === '' ? null : t.value;
   }
   const rawParent = get(b, 'parent_phone');
   let parentPhone: string | null = null;
   if (!isEmpty(rawParent)) {
-    parentPhone = cleanPhone(rawParent);
-    if (parentPhone === null) return fail('parent_phone', S.parentPhone);
+    const p = phoneField(rawParent, 'parent_phone', S.parentPhone, H.parentPhone);
+    if (!p.ok) return p;
+    parentPhone = p.value;
   }
   return {
     ok: true,
@@ -250,7 +290,7 @@ export function validatePaymentFields(b: { method: unknown; amount: unknown; pai
   if (amount === null) return fail('amount', S.amount);
   const paidOn = typeof b.paid_on === 'string' ? b.paid_on.trim() : '';
   if (!isIsoDate(paidOn) || paidOn < '2026-01-01' || paidOn > ctx.today) return fail('paid_on', S.paidOn);
-  const reference = lineText(b.reference ?? '', 'reference', S.reference, 0, 100);
+  const reference = lineText(b.reference ?? '', 'reference', S.reference, H.reference, 0, 100);
   if (!reference.ok) return reference;
   return { ok: true, value: { method, amount_cents: amount, paid_on: paidOn, reference: reference.value } };
 }
@@ -264,7 +304,7 @@ function ageValue(raw: unknown): number | null | undefined {
 
 /** All fields of the organiser's category form. */
 export function validateCategory(b: object): Check<CategoryPatch> {
-  const name = lineText(get(b, 'name'), 'name', S.categoryName, 2, 80);
+  const name = lineText(get(b, 'name'), 'name', S.categoryName, H.categoryName, 2, 80);
   if (!name.ok) return name;
   const min = ageValue(get(b, 'min_age'));
   if (min === undefined) return fail('min_age', S.ages);
@@ -299,7 +339,8 @@ export function validateSettings(b: object): Check<SettingsPatch> {
   if (rawClosing === undefined) return fail('closing_date', S.closingDate);
   if (!isEmpty(rawClosing)) {
     closing = typeof rawClosing === 'string' ? rawClosing.trim() : '';
-    if (!isIsoDate(closing)) return fail('closing_date', S.closingDate);
+    // The same years as the reference date: Postgres has no year 0, and a typo year would close registration for all.
+    if (!isIsoDate(closing) || closing < '2020-01-01' || closing > '2035-12-31') return fail('closing_date', S.closingDate);
   }
   const rawReference = get(b, 'reference_date');
   const reference = typeof rawReference === 'string' ? rawReference.trim() : '';

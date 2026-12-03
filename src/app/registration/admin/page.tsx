@@ -8,7 +8,7 @@ import Link from 'next/link';
 import type { AdminOverview } from '@/lib/registration/types';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Notice, PageHeader, TabPanel, Tabs, WhatsAppButton, cls } from '../ui';
+import { Notice, PageHeader, TabPanel, Tabs, WhatsAppButton, cls, onShownAgain, scrollBehavior } from '../ui';
 import AccountsTab, { firstAccountsView, type AccountsView } from './AccountsTab';
 import CategoriesTab from './CategoriesTab';
 import PaymentsTab from './PaymentsTab';
@@ -103,7 +103,8 @@ export default function OrganiserPage() {
   const noticeRef = useRef<HTMLDivElement>(null);
 
   // GET the overview. A 401 clears the data, so that nothing of the schools stays on screen behind the log-in card.
-  const reload = useCallback(async (): Promise<AdminOverview | null> => {
+  // `quiet`: a check that nobody asked for (the page shown again) leaves any other error unsaid.
+  const load = useCallback(async (quiet: boolean): Promise<AdminOverview | null> => {
     const r = await api<AdminOverview>(OVERVIEW);
     if (r.ok) {
       shownOnce.current = true;
@@ -122,14 +123,21 @@ export default function OrganiserPage() {
       setStage('login');
       return null;
     }
+    if (quiet) return null;
     setLoadError(r.error); // 503 when Registration is not set up; any other error, or no connection
     setStage((s) => (s === 'dashboard' ? s : 'error'));
     return null;
   }, []);
+  const reload = useCallback(() => load(false), [load]);
 
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // Lead decision E6: back on this tab after another tab or app, ask the server again, so that a session that ended
+  // meanwhile (log-out in another tab, a new organiser password) shows the log-in card before anything is typed. Only
+  // while the dashboard shows: the log-in card stays as it is.
+  useEffect(() => (stage === 'dashboard' ? onShownAgain(document, () => void load(true)) : undefined), [stage, load]);
 
   // A page restored from the back/forward cache shows what it showed when the organiser left. Ask the server again, so
   // that a session that ended meanwhile (log-out in another tab, expiry, a new organiser password) clears the screen.
@@ -143,7 +151,7 @@ export default function OrganiserPage() {
 
   // The notice sits under the tabs, often far above the button that was pressed: bring it into view.
   useEffect(() => {
-    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (notice) noticeRef.current?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
   }, [notice]);
 
   async function refresh() {
@@ -240,7 +248,7 @@ export default function OrganiserPage() {
                       <span className="min-w-0 break-words">{notice.text}</span>
                       {notice.phone && notice.whatsapp && <WhatsAppButton phone={notice.phone} text={notice.whatsapp} />}
                       <button type="button" onClick={() => setNotice(null)}
-                        className="ml-auto text-xs font-semibold text-emerald-200/80 underline underline-offset-2 hover:text-white">
+                        className="-my-2 ml-auto rounded-lg px-3 py-2 text-xs font-semibold text-emerald-200/80 underline underline-offset-2 hover:text-white">
                         Dismiss
                       </button>
                     </div>

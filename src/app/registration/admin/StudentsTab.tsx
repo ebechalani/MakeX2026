@@ -12,6 +12,7 @@ import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
 import { Modal } from '../Modal';
 import { Badge, Field, Notice, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
 import type { AdminTabProps } from './page';
 
 type FormTarget = { mode: 'add' } | { mode: 'edit'; student: Student };
@@ -20,6 +21,11 @@ const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[9rem]';
 const TD_WIDE = 'px-3 py-2.5 text-white/80 align-top min-w-[10rem]';
 const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
 const ROW_BUTTONS = 'flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:justify-end';
+// On a phone the student comes first, with the school and its account status under the name: the school columns took the
+// whole frame and the name was 2% visible (final review, finding 6).
+const TH_WIDE_ONLY = 'hidden text-left px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap sm:table-cell';
+const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top min-w-[10rem] sm:table-cell';
+const TD_WIDE_ONLY_NARROW = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
 const EXPORT_FAILED = 'The Excel file could not be made. Please try again.';
 
 /**
@@ -121,8 +127,8 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
         XLSX.utils.book_append_sheet(wb, ws, sheet.name);
       }
       const code = categoryById.get(categoryId)?.code;
-      const orgName = accountById.get(schoolId)?.org_name;
-      XLSX.writeFile(wb, exportFileName(data.window.today, code, orgName, query.trim() !== '' || approvedOnly));
+      const school = accountById.get(schoolId);
+      XLSX.writeFile(wb, exportFileName(data.window.today, code, school?.org_name, query.trim() !== '' || approvedOnly, school?.username));
     } catch {
       setError(EXPORT_FAILED);
     } finally {
@@ -162,7 +168,7 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
         <button type="button" disabled={exporting || rows.length === 0} onClick={() => void download()} className={cls.btnExport}>
           {`Download Excel (${rows.length})`}
         </button>
-        <p className="min-w-0 flex-1 text-xs text-white/50">{"Contains children's personal data. Do not forward it."}</p>
+        <p className="order-last w-full text-xs text-white/50 sm:order-none sm:w-auto sm:min-w-0 sm:flex-1">{"Contains children's personal data. Do not forward it."}</p>
         <button type="button" onClick={() => openForm({ mode: 'add' })} className={cls.btnPrimary}>Add a student</button>
       </div>
 
@@ -173,12 +179,12 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
           <p className="text-sm text-white/60">{data.students.length === 0 ? 'No students yet.' : 'No students match these filters.'}</p>
         </div>
       ) : (
-        <div className={cls.tableWrap}>
+        <TableFrame label="Students">
           <table className={cls.table}>
             <thead className={cls.thead}>
               <tr>
-                <th className={cls.th}>School or club</th>
-                <th className={cls.th}>Account</th>
+                <th className={TH_WIDE_ONLY}>School or club</th>
+                <th className={TH_WIDE_ONLY}>Account</th>
                 <th className={cls.th}>Student</th>
                 <th className={cls.th}>Date of birth</th>
                 <th className={cls.th}>{`Age on ${formatDate(ref)}`}</th>
@@ -194,9 +200,15 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                 const c = categoryById.get(s.category_id);
                 return (
                   <tr key={s.id} className={cls.tr}>
-                    <td className={TD_WIDE}>{a?.org_name ?? '—'}</td>
-                    <td className={cls.td}>{a ? <Badge status={a.status} /> : '—'}</td>
-                    <td className={TD_NAME}>{`${s.first_name} ${s.last_name}`}</td>
+                    <td className={TD_WIDE_ONLY}>{a?.org_name ?? '—'}</td>
+                    <td className={TD_WIDE_ONLY_NARROW}>{a ? <Badge status={a.status} /> : '—'}</td>
+                    <td className={TD_NAME}>
+                      {`${s.first_name} ${s.last_name}`}
+                      <div className="mt-0.5 space-y-1 text-xs text-white/60 sm:hidden">
+                        <div className="break-words">{a?.org_name ?? '—'}</div>
+                        {a && <Badge status={a.status} />}
+                      </div>
+                    </td>
                     <td className={TD_NOWRAP}>{formatDate(s.date_of_birth)}</td>
                     <td className={TD_NOWRAP}>{ageOn(s.date_of_birth, ref)}</td>
                     <td className={TD_WIDE}>{c ? categoryLabel(c) : '—'}</td>
@@ -204,8 +216,12 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                     <td className={TD_NOWRAP}>{s.parent_phone ?? '—'}</td>
                     <td className={cls.tdAction}>
                       <div className={ROW_BUTTONS}>
-                        <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}>Edit</button>
-                        <button type="button" disabled={busyId === s.id} onClick={() => void remove(s)} className={cls.btnRowDanger}>
+                        <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}
+                          aria-label={`Edit ${s.first_name} ${s.last_name}`}>
+                          Edit
+                        </button>
+                        <button type="button" disabled={busyId === s.id} onClick={() => void remove(s)} className={cls.btnRowDanger}
+                          aria-label={`Remove ${s.first_name} ${s.last_name}`}>
                           Remove
                         </button>
                       </div>
@@ -215,7 +231,7 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
               })}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
 
       {form && (
@@ -236,6 +252,7 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
               void reload();
             }}
             onClose={() => setForm(null)}
+            onRefresh={async () => (await reload())?.categories ?? null}
           />
         </Modal>
       )}

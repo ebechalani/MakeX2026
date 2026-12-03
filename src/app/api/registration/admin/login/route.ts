@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     if (typeof password !== 'string' || password.length < 1 || password.length > 200) throw new HttpError(400, 'Enter the organiser password.');
     const expected = adminPassword(); // null when missing, shorter than 16 characters or containing "makex"
     if (expected === null) {
-      throw new HttpError(503, 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters, without the word makex) in Vercel and redeploy.');
+      throw new HttpError(503, 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters with at least 10 different ones, not only digits, without the word makex) in Vercel and redeploy.');
     }
     const store = getStore();
     const attempt = await beginAttempt(store.attempts, [{ limit: LIMITS.admin_ip, keyHash: attemptKey('admin_ip', clientIpBucket(req)) }], now);

@@ -38,15 +38,15 @@ Push to GitHub and connect to Vercel. Add environment variables in Vercel dashbo
 1. **Supabase → Project Settings → API Keys:** create a dedicated secret key (Secret keys → New) named `registration-2027`. If it ever leaks, delete that key alone; the rest of the portal keeps working. (If the project only has the legacy keys, use the `service_role` key; rotating it later also changes the anon key of the whole portal.)
 2. **Vercel → Project → Settings → Environment Variables, Production only:**
    - `SUPABASE_SERVICE_ROLE_KEY` = that key, marked **Sensitive**. Never put it in a `NEXT_PUBLIC_` variable, and do not add it to Preview: a preview build runs the code of any branch.
-   - `REGISTRATION_ADMIN_PASSWORD` = **at least 20 random characters made by a password manager**, without the word `makex`, marked **Sensitive**. (The server refuses a value shorter than 16 characters or containing `makex` in any letter case.) It is used only by `/registration/admin`; changing it logs out every open organiser session of this section. The old `/admin` keeps its own `ADMIN_PASSWORD`: if that one is not set in Vercel, set it too, so that the old built-in fallback is never used.
+   - `REGISTRATION_ADMIN_PASSWORD` = **at least 20 random characters made by a password manager** (or let the browser suggest a strong password and save it: you type this password to log in), without the word `makex`, marked **Sensitive**. The server refuses a value shorter than 16 characters, with fewer than 10 different characters, made of digits only, or containing `makex` in any letter case; the organiser log-in then answers "Organiser login is not set up." It is used only by `/registration/admin`; changing it logs out every open organiser session of this section. The old `/admin` keeps its own `ADMIN_PASSWORD`: if that one is not set in Vercel, set it too, so that the old built-in fallback is never used.
    - Never set `REGISTRATION_DEMO_STORE`.
    - Keep **Vercel → Settings → Git → Git Fork Protection** on.
 3. **Redeploy** (Deployments → … → Redeploy).
-4. **Supabase → SQL Editor → New query:** paste `supabase/registration-2027.sql` → Run. Expect `Registration 2027 is ready | 10 | false | 1 | 0`.
+4. **Supabase → SQL Editor → New query:** on GitHub, open `supabase/registration-2027.sql`, press **Copy raw file**, paste it into the editor → Run. The result grid shows one row: `result` = `Registration 2027 is ready`, `categories` = `10`, `bucket_is_public` = `false`, `receipts_guard` = `1`, `realtime_tables` = `0`.
    - If `receipts_guard` is `0`, Supabase did not let the SQL editor add the guard policy (a warning says so). The bucket is still private and served only through the website. Check under Storage → Policies that every policy on `storage.objects` names its bucket, and tell the developer.
    - If `realtime_tables` is not `0`, turn Realtime off for the `reg_` tables (Database → Publications).
 5. **Check in Supabase:** Storage shows `registration-receipts` as **Private**; Table Editor shows the seven `reg_` tables, each with "RLS enabled".
-6. **Open `/registration/admin`** and log in:
+6. **Open `https://<your site>/registration/admin` and bookmark it.** No page links to it, and the home page's **Admin Panel** card opens the old `/admin`, a different page with a different password. Log in with the `REGISTRATION_ADMIN_PASSWORD` value from step 2, then:
    - **Settings, before sharing the link:** how schools can contact you (shown on every school screen), the currency (before any price: it cannot change later), the reference date for ages (default 1 January 2027), the payment details for bank transfer, OMT and Whish Money, and an optional closing date;
    - **Categories & prices:** set the prices when they are known.
 7. **First approval and a test:** sign up a test school at `/registration/signup`, approve it in Accounts, add a student, send a payment receipt with a test photo, open the receipt from the organiser's Payments tab, then verify it. Then remove the student, reject the test payment (note "test") and reject the test account. Real schools can then sign up.
@@ -68,9 +68,11 @@ Push to GitHub and connect to Vercel. Add environment variables in Vercel dashbo
 
 Supabase → Table Editor → `reg_accounts`. Phones are stored as digits with an optional leading `+` (`+9613123456`), e-mails in lower case, names without spaces at either end; the database refuses other forms.
 
+Example: a school's WhatsApp number changed to 03 987 654. Find its row (filter `username`), double-click the `phone` cell, type `+9613987654` (no spaces), press Enter, then **Save**. To change an e-mail, type it in lower case (`office@example.com`).
+
 ### Age exceptions
 
-Widen the category's ages (Categories & prices → Edit), add the student, then put the ages back. Students already registered are not checked again.
+Widen the category's ages (Categories & prices → Edit), add the student, then put the ages back. Students already registered are not checked again. A school's open page picks up the new ages by itself (when the Add form opens, when the age is refused, and when the person comes back to the tab); if the school still sees the old range, ask them to reload the page.
 
 ### Privacy and security
 
@@ -82,6 +84,7 @@ Widen the category's ages (Categories & prices → Edit), add the student, then 
 - Never create views, functions or policies on the `reg_` tables, and never turn on Realtime for them.
 - Log-in is rate-limited: 10 wrong school passwords per username and 30 per IP address in 15 minutes, 5 wrong organiser passwords per IP address in 15 minutes, and 10 sign-ups per IP address and 60 in all per hour. The trade-off: someone who knows a username can keep that school locked out for 15 minutes at a time; **Reset password** clears the lock. To lift every lock at once: `DELETE FROM public.reg_login_attempts;` (or only some scopes, for example `WHERE scope = 'admin_ip'`).
 - `reg_login_attempts` also holds short-lived receipt slots (scope `account`) while receipts are uploaded; deleting them is harmless.
+- Keep the database time zone at UTC (the Supabase default). **Project Settings → Data API → Max rows** may stay at its default of 1000: the lists are read page by page, so a lower value only means more requests.
 - Under a flood of sign-ups or log-ins: Vercel → Firewall → turn on Attack Challenge Mode, then `DELETE FROM public.reg_login_attempts WHERE scope IN ('signup_ip', 'signup_all');`.
 - If a school always gets "Please log in." right after logging in, someone planted a second cookie with the same name in its browser (two cookies of one name count as no session): clear the site's cookies in that browser, then log in again.
 

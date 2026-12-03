@@ -19,9 +19,9 @@ export const cls = {
   h1: 'text-2xl font-black text-white', h2: 'text-lg font-bold text-white', muted: 'text-white/60 text-sm',
   card: 'bg-white/5 border border-white/10 rounded-2xl p-5',
   label: 'block text-white/60 text-xs font-medium mb-1.5', hint: 'text-white/60 text-xs mt-1', fieldError: 'text-red-400 text-xs mt-1',
-  input: 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/50 focus:outline-none focus:border-blue-500 text-base sm:text-sm transition-colors [color-scheme:dark]',
-  select: 'w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-blue-500 text-base sm:text-sm transition-colors [&>option]:bg-[#0f1629]',
-  textarea: 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/50 focus:outline-none focus:border-blue-500 text-base sm:text-sm transition-colors resize-y',
+  input: 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/50 focus:outline-none focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400 text-base sm:text-sm transition-colors [color-scheme:dark]',
+  select: 'w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-white focus:outline-none focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400 text-base sm:text-sm transition-colors [&>option]:bg-[#0f1629]',
+  textarea: 'w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-white placeholder-white/50 focus:outline-none focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400 text-base sm:text-sm transition-colors resize-y',
   file: 'block w-full text-sm text-white/70 file:mr-3 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-1.5 file:text-white hover:file:bg-white/20',
   checkRow: 'flex items-start gap-2 text-sm text-white/80', checkbox: 'mt-0.5 h-4 w-4 accent-blue-500',
   btnPrimary: 'bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition-colors',
@@ -48,11 +48,12 @@ export const cls = {
   statGrid: 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3', stat: 'bg-white/5 border border-white/10 rounded-2xl p-4',
   statLabel: 'text-xs font-semibold text-white/50 uppercase tracking-wider mb-1', statValue: 'text-xl sm:text-2xl font-black text-white tabular-nums',
   // The <dialog> of Modal.tsx, centred, with its backdrop. `block`: it is displayed a moment before it opens, so that a
-  // field with autoFocus can take the focus (Modal.tsx).
+  // field with autoFocus can take the focus (Modal.tsx). The wide one (payment review) has a button bar stuck to its
+  // bottom edge: `scroll-pb-24` keeps a focused field clear of it (final review, E4 point 3).
   modalPanel: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-lg overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
-  modalPanelWide: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-3xl overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
+  modalPanelWide: 'fixed inset-0 m-auto block h-fit max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-3xl overflow-y-auto overscroll-contain scroll-pb-24 rounded-2xl border border-white/10 bg-[#0f1629] p-6 text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-sm',
   tabsUnderline: 'flex gap-1 border-b border-white/10 overflow-x-auto',
-  tabUnderline: 'px-2.5 sm:px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
+  tabUnderline: 'px-2 sm:px-4 py-2.5 text-sm font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors',
   tabUnderlineOn: 'border-blue-500 text-white', tabUnderlineOff: 'border-transparent text-white/50 hover:text-white/80',
   tabsPills: 'flex flex-wrap gap-1.5 bg-white/5 border border-white/10 rounded-xl p-1',
   tabPill: 'px-4 py-2 rounded-lg font-semibold text-sm transition-colors',
@@ -90,6 +91,33 @@ export function Badge({ status, kind = 'account' }: { status: AccountStatus | Pa
 export function Notice({ tone, live = true, children }: { tone: keyof typeof NOTICE; live?: boolean; children: ReactNode }) {
   const role = !live ? undefined : tone === 'error' ? 'alert' : tone === 'success' ? 'status' : undefined;
   return <div role={role} className={`rounded-xl px-4 py-3 text-sm border ${NOTICE[tone]}`}>{children}</div>;
+}
+
+/** What onShownAgain needs of the page's document (a test passes a stand-in). */
+export type VisibilityTarget = {
+  readonly visibilityState: DocumentVisibilityState;
+  addEventListener(type: 'visibilitychange', listener: () => void): void;
+  removeEventListener(type: 'visibilitychange', listener: () => void): void;
+};
+
+/**
+ * Calls `run` each time the page is shown again after another tab or app was in front, and returns the function that
+ * stops listening. Lead decision E6: a session that ended in another tab is noticed before anything is typed, and the
+ * categories that the organiser changed meanwhile reach an open student form (E4 point 4).
+ */
+export function onShownAgain(doc: VisibilityTarget, run: () => void): () => void {
+  const listener = () => {
+    if (doc.visibilityState === 'visible') run();
+  };
+  doc.addEventListener('visibilitychange', listener);
+  return () => doc.removeEventListener('visibilitychange', listener);
+}
+
+/** 'auto' (a jump) when the person asked their system for less motion (WCAG 2.3.3), else 'smooth'. */
+export function scrollBehavior(
+  win: Pick<Window, 'matchMedia'> | undefined = typeof window === 'undefined' ? undefined : window,
+): ScrollBehavior {
+  return win !== undefined && win.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 }
 
 /** The aria-describedby of a control: its hint and its error, by the ids that Field renders (`${id}-hint`, `${id}-error`). */

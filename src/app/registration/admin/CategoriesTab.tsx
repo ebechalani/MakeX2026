@@ -9,7 +9,8 @@ import type { AdminOverview, Category } from '@/lib/registration/types';
 import { centsToInput, parseAmountToCents, validateCategory } from '@/lib/registration/validate';
 import { api } from '../request';
 import { Modal } from '../Modal';
-import { Field, Notice, cls } from '../ui';
+import { Field, Notice, cls, describedBy } from '../ui';
+import { TableFrame } from '../TableFrame';
 import type { AdminTabProps } from './page';
 
 type FieldName = 'name' | 'min_age' | 'max_age' | 'price' | 'sort_order' | 'active';
@@ -112,40 +113,42 @@ function CategoryModal({ category, usage, currency, reload, notify, onClose }: {
     <Modal title={`Edit ${categoryLabel(category)}`} onClose={onClose}>
       <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
         <Field label="Name *" htmlFor="cat_name" error={errors.name}>
-          <input id="cat_name" type="text" autoFocus autoComplete="off" value={name} aria-invalid={errors.name !== undefined}
+          <input id="cat_name" type="text" autoFocus autoComplete="off" value={name} aria-required="true"
+            aria-invalid={errors.name !== undefined} aria-describedby={describedBy('cat_name', false, errors.name)}
             onChange={(e) => { setName(e.target.value); clear('name'); }} className={cls.input} />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Youngest age" htmlFor="cat_min_age" hint="Empty: no minimum." error={errors.min_age}>
             <input id="cat_min_age" type="text" inputMode="numeric" maxLength={2} autoComplete="off" value={minAge}
-              aria-invalid={errors.min_age !== undefined}
+              aria-invalid={errors.min_age !== undefined} aria-describedby={describedBy('cat_min_age', true, errors.min_age)}
               onChange={(e) => { setMinAge(e.target.value); clear('min_age'); }} className={cls.input} />
           </Field>
           <Field label="Oldest age" htmlFor="cat_max_age" hint="Empty: no maximum." error={errors.max_age}>
             <input id="cat_max_age" type="text" inputMode="numeric" maxLength={2} autoComplete="off" value={maxAge}
-              aria-invalid={errors.max_age !== undefined}
+              aria-invalid={errors.max_age !== undefined} aria-describedby={describedBy('cat_max_age', true, errors.max_age)}
               onChange={(e) => { setMaxAge(e.target.value); clear('max_age'); }} className={cls.input} />
           </Field>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={`Price per student (${currency})`} htmlFor="cat_price" hint="Empty: price not set yet." error={errors.price}>
             <input id="cat_price" type="text" inputMode="decimal" autoComplete="off" placeholder="50.00" value={price}
-              aria-invalid={errors.price !== undefined}
+              aria-invalid={errors.price !== undefined} aria-describedby={describedBy('cat_price', true, errors.price)}
               onChange={(e) => { setPrice(e.target.value); clear('price'); }} className={cls.input} />
           </Field>
           <Field label="Display order" htmlFor="cat_sort_order" error={errors.sort_order}>
             <input id="cat_sort_order" type="text" inputMode="numeric" maxLength={3} autoComplete="off" value={order}
-              aria-invalid={errors.sort_order !== undefined}
+              aria-invalid={errors.sort_order !== undefined} aria-describedby={describedBy('cat_sort_order', false, errors.sort_order)}
               onChange={(e) => { setOrder(e.target.value); clear('sort_order'); }} className={cls.input} />
           </Field>
         </div>
         <div>
           <label className={cls.checkRow}>
-            <input id="cat_active" type="checkbox" checked={active} onChange={(e) => { setActive(e.target.checked); clear('active'); }}
+            <input id="cat_active" type="checkbox" checked={active} aria-describedby={errors.active ? 'cat_active-error' : undefined}
+              onChange={(e) => { setActive(e.target.checked); clear('active'); }}
               className={cls.checkbox} />
             <span>Schools can register students in this category</span>
           </label>
-          {errors.active && <p role="alert" className={cls.fieldError}>{errors.active}</p>}
+          {errors.active && <p id="cat_active-error" role="alert" className={cls.fieldError}>{errors.active}</p>}
         </div>
 
         {priceChanged && n > 0 && (
@@ -184,7 +187,7 @@ export default function CategoriesTab({ data, reload, notify }: AdminTabProps) {
         not change students already registered.
       </Notice>
 
-      <div className={cls.tableWrap}>
+      <TableFrame label="Categories">
         <table className={cls.table}>
           <thead className={cls.thead}>
             <tr>
@@ -213,7 +216,7 @@ export default function CategoriesTab({ data, reload, notify }: AdminTabProps) {
             ))}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
 
       {editing && (
         <CategoryModal key={editing.id} category={editing} usage={usage(editing.id)} currency={currency} reload={reload}

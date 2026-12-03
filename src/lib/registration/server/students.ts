@@ -16,6 +16,10 @@ const MAX_REGISTRATIONS = 500;
 const S = {
   closed: 'Registration is closed: students can no longer be added, changed or removed.',
   cap: 'A school or club can have at most 500 registrations. Please contact MakeX Lebanon.',
+  // Data review, finding 9: refused after the insert because of adds sent at the same moment (the school was under 500).
+  busy: 'Other registrations were being saved at the same moment. Please try again.',
+  // Data review, finding 3: the same child registered in another category by a request sent at the same moment.
+  sameChild: 'This child was being registered in another category at the same moment. Reload the list and try again.',
   notFound: 'This student was not found.',
   category: 'Choose a category.',
   inactive: 'This category is not open for registration.',
@@ -89,11 +93,21 @@ export async function addStudent(store: Store, actor: Actor, body: Record<string
     if (isDuplicateError(e)) throw sameCategoryConflict(accountId, value, categories);
     throw e;
   }
-  // Insert, then count (as the rate limits record, then count): of two adds sent at once near the cap, neither can
-  // count without the other, so the registrations kept never pass 500.
-  if (actor.kind === 'school' && (await store.students.list({ accountId })).length > MAX_REGISTRATIONS) {
-    await store.students.remove(student.id);
-    throw new HttpError(400, S.cap);
+  // Insert, then check (as the rate limits record, then count): of two adds sent at once, neither can check without
+  // seeing the other. Near the cap the registrations kept never pass 500; with one category per child, the same child is
+  // never kept in two categories (data review, finding 3). Sent at the same instant, both may be refused.
+  const checkCap = actor.kind === 'school';
+  const checkChild = !settings.allow_multi_category;
+  if (checkCap || checkChild) {
+    const after = await store.students.list({ accountId });
+    if (checkCap && after.length > MAX_REGISTRATIONS) {
+      await store.students.remove(student.id);
+      throw new HttpError(400, S.busy); // it was under the cap before the insert
+    }
+    if (checkChild && findDuplicate(value, after, false, student.id)) {
+      await store.students.remove(student.id);
+      throw new HttpError(409, S.sameChild);
+    }
   }
   return student;
 }
@@ -124,6 +138,17 @@ export async function changeStudent(store: Store, actor: Actor, studentId: strin
     throw e;
   }
   if (!updated) throw new HttpError(404, S.notFound);
+  // Update, then check, as for an add (data review, finding 3): a change sent at the same moment as another add or change
+  // of the same child is put back.
+  if (!settings.allow_multi_category && !sameRegistration
+    && findDuplicate(value, await store.students.list({ accountId: student.account_id }), false, student.id)) {
+    const back: StudentFields = {
+      category_id: student.category_id, first_name: student.first_name, last_name: student.last_name,
+      date_of_birth: student.date_of_birth, team_name: student.team_name, parent_phone: student.parent_phone,
+    };
+    await store.students.update(student.id, back, now).catch(() => null);
+    throw new HttpError(409, S.sameChild);
+  }
   return updated;
 }
 

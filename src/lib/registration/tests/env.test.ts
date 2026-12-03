@@ -20,11 +20,11 @@ afterEach(() => {
   }
 });
 
-/** A password made at run time (the repository holds none); 16 base64url characters without "makex". */
+/** A password made at run time (the repository holds none); 16 base64url characters, 10 or more different, without "makex". */
 function runtimePassword(bytes = 12): string {
   for (;;) {
     const v = randomBytes(bytes).toString('base64url');
-    if (!v.toLowerCase().includes('makex')) return v;
+    if (!v.toLowerCase().includes('makex') && new Set(v).size >= 10) return v;
   }
 }
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
@@ -60,6 +60,19 @@ describe('adminPassword (REGISTRATION_ADMIN_PASSWORD)', () => {
     assert.equal(value.length, 16);
     process.env.REGISTRATION_ADMIN_PASSWORD = value;
     assert.equal(adminPassword(), value);
+  });
+  test('long but not random → null: one repeated character, a doubled word, only digits, 8 emoji (security review, finding 1)', () => {
+    for (const value of ['a'.repeat(16), 'passwordpassword', '1234567890123456', '\u{1F600}'.repeat(8), 'abcabcabcabcabcabcab',
+      '\u{1F600}\u{1F601}\u{1F602}\u{1F603}\u{1F604}\u{1F605}\u{1F606}\u{1F607}']) {
+      process.env.REGISTRATION_ADMIN_PASSWORD = value;
+      assert.equal(adminPassword(), null, JSON.stringify(value));
+    }
+  });
+  test('a 20-character password-manager value and 16 different characters → the value', () => {
+    for (const value of [runtimePassword(15), 'Zq7-vN2_kR9xL4mT', 'blue river 42 cedar lamp']) {
+      process.env.REGISTRATION_ADMIN_PASSWORD = value;
+      assert.equal(adminPassword(), value, value.length === 20 ? 'the 20-character value' : value);
+    }
   });
 });
 

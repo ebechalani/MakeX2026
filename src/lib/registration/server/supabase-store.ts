@@ -14,7 +14,7 @@ const SETTINGS_COLUMNS = 'registration_open, closing_date, reference_date, curre
 const STUDENT_COLUMNS = 'id, account_id, category_id, first_name, last_name, date_of_birth, team_name, parent_phone, created_at, updated_at';
 const PAYMENT_COLUMNS = 'id, account_id, method, amount_cents, paid_on, reference, receipt_type, status, review_note, reviewed_at, created_at';
 const SESSION_COLUMNS = `token_hash, kind, account_id, expires_at, account:reg_accounts(${ACCOUNT_COLUMNS})`;
-const PAGE = 1000; // PostgREST returns at most 1000 rows per request
+const PAGE = 1000; // rows asked per request; the project's API "Max rows" setting may answer fewer
 
 type Row = Record<string, unknown>;
 
@@ -26,22 +26,39 @@ function check(error: Pick<PostgrestError, 'code' | 'message'> | null, what: str
   if (!error) return;
   const code = error.code ?? '';
   if (code === '23505') throw new DuplicateError(`${what}: ${error.message}`);
-  if (code === '42P01' || code === 'PGRST205' || code === 'PGRST204') throw new NotSetUpError(`${what}: ${error.message}`);
+  // A missing table, or a missing column (42703 on a read, PGRST204 on a write): the SQL file was not run (data review, finding 7).
+  if (code === '42P01' || code === '42703' || code === 'PGRST205' || code === 'PGRST204') throw new NotSetUpError(`${what}: ${error.message}`);
   // Data exceptions (class 22) repeat the refused value in their message, so only the code is kept.
   if (code.startsWith('22')) throw new Error(`${what}: invalid value (${code})`);
   throw new Error(`${what}: ${error.message}`);
 }
 
-/** Every page of a list, 1000 rows at a time, with the stable order the caller gives. */
-async function selectAll(make: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: PostgrestError | null }>,
+/**
+ * Every page of a list, with the stable order the caller gives (data review, findings 4 and 5). Each request asks for 1000
+ * rows and the exact count (the caller selects with `{ count: 'exact' }`); the next page starts after the rows actually
+ * returned, because a project's API "Max rows" may answer fewer than 1000, and the list ends once the rows returned
+ * reach the count, or on an empty page (without a count, which PostgREST always sends when asked, on a short page as
+ * before). A row met twice (a new row moved the others down between two pages) is kept
+ * once, by its id. Each page is still read on its own: a row deleted between two pages can move another one out of
+ * sight until the next load (a snapshot needs keyset pages or a database function).
+ */
+async function selectAll(make: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: PostgrestError | null; count: number | null }>,
   what: string): Promise<Row[]> {
   const out: Row[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await make(from, from + PAGE - 1);
+  const seen = new Set<string>();
+  for (let from = 0; ; ) {
+    const { data, error, count } = await make(from, from + PAGE - 1);
     check(error, what);
     const rows = (data ?? []) as Row[];
-    for (const r of rows) out.push(r);
-    if (rows.length < PAGE) return out;
+    for (const r of rows) {
+      if (typeof r.id === 'string') {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+      }
+      out.push(r);
+    }
+    from += rows.length;
+    if (rows.length === 0 || (typeof count === 'number' ? from >= count : rows.length < PAGE)) return out;
   }
 }
 
@@ -127,7 +144,7 @@ export function supabaseStore(db: SupabaseClient): Store {
         return record;
       },
       async list() {
-        const rows = await selectAll((from, to) => db.from('reg_accounts').select(ACCOUNT_COLUMNS)
+        const rows = await selectAll((from, to) => db.from('reg_accounts').select(ACCOUNT_COLUMNS, { count: 'exact' })
           .order('org_name').order('id').range(from, to), 'account list');
         return rows.map(toAccount);
       },
@@ -194,7 +211,7 @@ export function supabaseStore(db: SupabaseClient): Store {
       },
       async since(keyHashes, from) {
         if (keyHashes.length === 0) return [];
-        const rows = await selectAll((start, end) => db.from('reg_login_attempts').select('key_hash, created_at')
+        const rows = await selectAll((start, end) => db.from('reg_login_attempts').select('key_hash, created_at', { count: 'exact' })
           .in('key_hash', keyHashes).gte('created_at', from.toISOString()).order('created_at').order('id').range(start, end),
         'attempt count');
         return rows.map((r) => ({ key_hash: text(r.key_hash), created_at: text(r.created_at) }));
@@ -216,7 +233,7 @@ export function supabaseStore(db: SupabaseClient): Store {
 
     categories: {
       async list() {
-        const rows = await selectAll((from, to) => db.from('reg_categories').select(CATEGORY_COLUMNS)
+        const rows = await selectAll((from, to) => db.from('reg_categories').select(CATEGORY_COLUMNS, { count: 'exact' })
           .order('sort_order').order('name').order('id').range(from, to), 'category list');
         return rows.map(toCategory);
       },
@@ -255,7 +272,7 @@ export function supabaseStore(db: SupabaseClient): Store {
       async list(filter) {
         const accountId = accountFilter(filter);
         const rows = await selectAll((from, to) => {
-          const q = db.from('reg_students').select(STUDENT_COLUMNS);
+          const q = db.from('reg_students').select(STUDENT_COLUMNS, { count: 'exact' });
           return (accountId === null ? q : q.eq('account_id', accountId)).order('created_at').order('id').range(from, to);
         }, 'student list');
         return rows.map(toStudent);
@@ -298,7 +315,7 @@ export function supabaseStore(db: SupabaseClient): Store {
       async list(filter) {
         const accountId = accountFilter(filter);
         const rows = await selectAll((from, to) => {
-          const q = db.from('reg_payments').select(PAYMENT_COLUMNS);
+          const q = db.from('reg_payments').select(PAYMENT_COLUMNS, { count: 'exact' });
           return (accountId === null ? q : q.eq('account_id', accountId))
             .order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
         }, 'payment list');

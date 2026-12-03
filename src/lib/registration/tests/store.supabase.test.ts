@@ -247,22 +247,60 @@ describe('supabase store: columns written (D17)', () => {
   });
 });
 
+/**
+ * One page as PostgREST answers it: the rows from `offset`, at most `maxRows` (the project's API "Max rows" setting), and,
+ * when `withCount`, the exact count in Content-Range (asked with Prefer: count=exact).
+ */
+function page(all: unknown[], c: Call, maxRows = 1000, withCount = true): Response {
+  const offset = Number(c.params.get('offset') ?? 0);
+  const rows = all.slice(offset, offset + Math.min(Number(c.params.get('limit') ?? maxRows), maxRows));
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (withCount) headers['content-range'] = `${rows.length ? `${offset}-${offset + rows.length - 1}` : '*'}/${all.length}`;
+  return new Response(JSON.stringify(rows), { status: 200, headers });
+}
+
 describe('supabase store: pagination', () => {
   test('students.list asks for 0-999, then 1000-1999 when the first page holds 1000 rows', async () => {
-    const { store, calls } = fake((c) => {
-      if (c.path !== '/rest/v1/reg_students') return undefined;
-      return json(Array.from({ length: c.params.get('offset') === '0' ? 1000 : 3 }, (_, i) => studentJson(i)));
-    });
+    const all = Array.from({ length: 1003 }, (_, i) => studentJson(i));
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? page(all, c) : undefined));
     const list = await store.students.list({ accountId: ACC });
     assert.equal(list.length, 1003);
     assert.deepEqual(calls.map((c) => [c.params.get('offset'), c.params.get('limit')]), [['0', '1000'], ['1000', '1000']]);
     assert.ok(calls.every((c) => c.params.get('order') === 'created_at.asc,id.asc' && c.params.get('account_id') === `eq.${ACC}`));
+    assert.ok(calls.every((c) => /count=exact/.test(c.headers.get('prefer') ?? '')), 'each page asks for the exact count');
   });
   test('a first page under 1000 rows needs one request', async () => {
-    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? json([studentJson(1)]) : undefined));
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? page([studentJson(1)], c) : undefined));
     assert.equal((await store.students.list()).length, 1);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].params.get('account_id'), null);
+  });
+  test('a project "Max rows" of 500: every row still comes back, the next page starting after the rows returned (data review, finding 4)', async () => {
+    const all = Array.from({ length: 1234 }, (_, i) => studentJson(i));
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? page(all, c, 500) : undefined));
+    const list = await store.students.list({ accountId: ACC });
+    assert.equal(list.length, 1234);
+    assert.deepEqual(list.map((s) => s.first_name), all.map((s) => s.first_name), 'in order, without a gap');
+    assert.deepEqual(calls.map((c) => c.params.get('offset')), ['0', '500', '1000']);
+  });
+  test('without a count in the answer (PostgREST always sends one when asked), a short page ends the list as before', async () => {
+    const all = Array.from({ length: 1700 }, (_, i) => studentJson(i));
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? page(all, c, 1000, false) : undefined));
+    assert.equal((await store.students.list()).length, 1700);
+    assert.deepEqual(calls.map((c) => c.params.get('offset')), ['0', '1000']);
+  });
+  test('a payment met twice (a new one moved the rows down between two pages) is listed once (data review, finding 5)', async () => {
+    const all = Array.from({ length: 1001 }, (_, i) => paymentJson({ amount_cents: 100 + i }));
+    let pages = 0;
+    const { store } = fake((c) => {
+      if (c.path !== '/rest/v1/reg_payments') return undefined;
+      pages += 1;
+      return page(pages === 1 ? all : [paymentJson({ amount_cents: 99 }), ...all], c); // newest first: the new one comes on top
+    });
+    const list = await store.payments.list();
+    assert.equal(new Set(list.map((p) => p.id)).size, list.length, 'no payment twice');
+    assert.equal(list.length, 1001);
+    assert.equal(list.reduce((sum, p) => sum + p.amount_cents, 0), all.reduce((sum, p) => sum + p.amount_cents, 0));
   });
 });
 
@@ -275,8 +313,8 @@ describe('supabase store: error mapping', () => {
     assert.ok(err instanceof DuplicateError);
     assert.equal(err.message.includes('Key (username)'), false);
   });
-  test('PGRST205, PGRST204 and 42P01 → NotSetUpError', async () => {
-    for (const [code, status] of [['PGRST205', 404], ['PGRST204', 400], ['42P01', 404]] as const) {
+  test('PGRST205, PGRST204, 42P01 and 42703 (a missing column on a read, data review finding 7) → NotSetUpError', async () => {
+    for (const [code, status] of [['PGRST205', 404], ['PGRST204', 400], ['42P01', 404], ['42703', 400]] as const) {
       const { store } = fake(() => json({ code, message: 'Could not find the table in the schema cache', details: null, hint: null }, status));
       await assert.rejects(store.categories.list(), NotSetUpError, code);
     }

@@ -106,6 +106,10 @@ describe('sheet and file names', () => {
     assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', 'Zeta School', true), 'MakeX_2027_fire-cadet-4-5_zeta-school_filtered_2027-01-20.xlsx');
     assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', undefined, false), 'MakeX_2027_fire-cadet-4-5_2027-01-20.xlsx');
     assert.equal(fileSlug('مدرسة'), 'school');
+    // Final review, finding 22: an Arabic-only school name falls back to the account's username, not to "school".
+    assert.equal(exportFileName('2027-01-20', undefined, 'مدرسة', false, 'kestrel.zero'), 'MakeX_2027_all-categories_kestrel-zero_2027-01-20.xlsx');
+    assert.equal(exportFileName('2027-01-20', 'fire-cadet-4-5', 'Zeta School', false, 'zeta.club'), 'MakeX_2027_fire-cadet-4-5_zeta-school_2027-01-20.xlsx');
+    assert.equal(exportFileName('2027-01-20', undefined, 'مدرسة'), 'MakeX_2027_all-categories_school_2027-01-20.xlsx');
     assert.equal(fileSlug('  --Al-Amal  Club!! '), 'al-amal-club');
     assert.ok(fileSlug('x'.repeat(30) + ' ' + 'y'.repeat(30)).length <= 40);
   });

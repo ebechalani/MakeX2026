@@ -6,11 +6,20 @@ import { formatMoney, statementWords } from '@/lib/registration/format';
 import { countStudents } from '@/lib/registration/logic';
 import type { Payment, SchoolDashboard } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
 
 const TH_NUM = 'text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
-const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold';
-const TD_LABEL = 'px-3 py-2.5 text-white/80 align-top min-w-[10rem]';
-const TD_TOTAL_NUM = 'px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap';
+const TD_TOTAL = 'px-3 py-2.5 text-white font-semibold align-top';
+const TD_LABEL = 'px-3 py-2.5 text-white/80 align-top min-w-[8rem] sm:min-w-[10rem]';
+const TD_TOTAL_NUM = 'px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap align-top';
+// Total by category on a phone (phones review, finding 6): Registrations and Price per student are hidden, and the line
+// under the category says the same ("3 × USD 50.00"), so the category and its amount are on the screen together.
+const TH_NUM_WIDE_ONLY = 'hidden sm:table-cell text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
+const TD_NUM_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white/80 text-right tabular-nums whitespace-nowrap align-top';
+const TD_TOTAL_NUM_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white font-semibold text-right tabular-nums whitespace-nowrap align-top';
+const PHONE_LINE = 'mt-0.5 text-xs font-normal text-white/60 sm:hidden';
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /** Rejected payments sent before any later receipt: once the school sends a receipt after the rejection, it is answered. */
 export function unansweredRejections(payments: Payment[]): Payment[] {
@@ -76,36 +85,44 @@ export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
       ) : (
         <section className="space-y-2">
           <h2 className={cls.h2}>Total by category</h2>
-          <div className={cls.tableWrap}>
+          <TableFrame label="Total by category">
             <table className={cls.table}>
               <thead className={cls.thead}>
                 <tr>
                   <th className={cls.th}>Category</th>
-                  <th className={TH_NUM}>Registrations</th>
-                  <th className={TH_NUM}>Price per student</th>
+                  <th className={TH_NUM_WIDE_ONLY}>Registrations</th>
+                  <th className={TH_NUM_WIDE_ONLY}>Price per student</th>
                   <th className={TH_NUM}>Amount</th>
                 </tr>
               </thead>
               <tbody className={cls.tbody}>
                 {s.lines.map((l) => (
                   <tr key={l.category_id} className={cls.tr}>
-                    <td className={TD_LABEL}>{l.label}</td>
-                    <td className={cls.tdNum}>{l.students}</td>
-                    <td className={cls.tdNum}>{l.price_cents === null ? 'price to be announced' : money(l.price_cents)}</td>
-                    <td className={cls.tdNum}>{l.amount_cents === null ? '—' : money(l.amount_cents)}</td>
+                    <td className={TD_LABEL}>
+                      {l.label}
+                      <div className={PHONE_LINE}>{l.price_cents === null
+                        ? `${plural(l.students, 'registration', 'registrations')}, price to be announced`
+                        : `${l.students} × ${money(l.price_cents)}`}</div>
+                    </td>
+                    <td className={TD_NUM_WIDE_ONLY}>{l.students}</td>
+                    <td className={TD_NUM_WIDE_ONLY}>{l.price_cents === null ? 'price to be announced' : money(l.price_cents)}</td>
+                    <td className={`${cls.tdNum} align-top`}>{l.amount_cents === null ? '—' : money(l.amount_cents)}</td>
                   </tr>
                 ))}
               </tbody>
               <tfoot className="border-t border-white/10 bg-white/5">
                 <tr>
-                  <td className={TD_TOTAL}>Total</td>
-                  <td className={TD_TOTAL_NUM}>{n}</td>
-                  <td className={TD_TOTAL_NUM} />
+                  <td className={TD_TOTAL}>
+                    Total
+                    <div className={PHONE_LINE}>{plural(n, 'registration', 'registrations')}</div>
+                  </td>
+                  <td className={TD_TOTAL_NUM_WIDE_ONLY}>{n}</td>
+                  <td className={TD_TOTAL_NUM_WIDE_ONLY} />
                   <td className={TD_TOTAL_NUM}>{noPriceYet ? 'to be announced' : money(s.due_cents)}</td>
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </TableFrame>
         </section>
       )}
     </div>

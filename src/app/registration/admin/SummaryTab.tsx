@@ -6,6 +6,7 @@ import { formatDate, formatMoney, statementWords } from '@/lib/registration/form
 import { countStudents } from '@/lib/registration/logic';
 import type { Account, AdminOverview } from '@/lib/registration/types';
 import { Badge, Notice, Stat, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
 
 const STATS = 'grid grid-cols-2 sm:grid-cols-3 gap-3'; // six figures: three per row from sm up
 const TH_NUM = 'text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
@@ -78,7 +79,7 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
 
       <section className="space-y-2">
         <h2 className={cls.h2}>By category</h2>
-        <div className={cls.tableWrap}>
+        <TableFrame label="Summary by category">
           <table className={cls.table}>
             <thead className={cls.thead}>
               <tr>
@@ -110,7 +111,7 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
               </tr>
             </tfoot>
           </table>
-        </div>
+        </TableFrame>
       </section>
 
       <section className="space-y-2">
@@ -120,7 +121,7 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
             <p className="text-sm text-white/60">No schools yet.</p>
           </div>
         ) : (
-          <div className={cls.tableWrap}>
+          <TableFrame label="Summary by school or club">
             <table className={cls.table}>
               <thead className={cls.thead}>
                 <tr>
@@ -155,7 +156,7 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableFrame>
         )}
       </section>
     </div>

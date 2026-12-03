@@ -6,7 +6,8 @@ import { fail, HttpError, idParam } from '@/lib/registration/server/http';
 import { requireApproved, requireSchool } from '@/lib/registration/server/session';
 
 // Route 10: GET /api/registration/payments/[id]/receipt. An approved school opens the receipt of one of its own
-// payments: a 303 to a signed link that lives 120 seconds. The storage path never reaches the browser.
+// payments: a 303 to a signed link that lives 120 seconds. The JSON never carries the storage path; the browser only
+// follows the signed link, whose URL names the object path (no secret).
 
 const NOT_FOUND = 'This payment was not found.';
 

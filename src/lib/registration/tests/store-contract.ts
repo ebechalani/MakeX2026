@@ -54,7 +54,10 @@ export function storeContract(name: string, make: () => Store): void {
       const patch = { registration_open: false, closing_date: '2027-03-01', reference_date: '2027-01-15', currency: 'EUR' as const,
         allow_multi_category: false, bank_details: 'Bank\nIBAN', omt_details: 'OMT', whish_details: 'Whish', contact_details: 'WhatsApp 03 123 456' };
       const saved = await store.settings.update(patch, at(5));
-      assert.deepEqual(saved, { ...patch, updated_at: at(5).toISOString() });
+      const { updated_at: updatedAt, ...rest } = saved;
+      assert.deepEqual(rest, patch);
+      // PostgREST answers `2026-12-02T10:05:00+00:00`, the memory store `…T10:05:00.000Z`: the same time (data review, finding 10).
+      assert.equal(Date.parse(updatedAt), at(5).getTime());
       assert.deepEqual(await store.settings.get(), saved);
     });
     test('categories.update round-trips; an unknown id gives null', async () => {

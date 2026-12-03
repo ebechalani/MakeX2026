@@ -39,13 +39,16 @@ export function supabaseEnv(): { url: string; serviceKey: string } | null {
 }
 
 /**
- * The organiser password of this section (REGISTRATION_ADMIN_PASSWORD). No fallback: null when it is missing,
- * shorter than 16 characters or contains "makex" in any letter case, and organiser log-in is then refused.
- * The legacy ADMIN_PASSWORD of /admin is never read here.
+ * The organiser password of this section (REGISTRATION_ADMIN_PASSWORD). No fallback: null when it is missing, has fewer
+ * than 16 characters (code points) or fewer than 10 different ones, is only digits, or contains "makex" in any letter
+ * case; organiser log-in is then refused. Design D4 and 4.7 count on it being long and random, because the only limit
+ * on organiser guesses is per IP address (security review, finding 1). The legacy ADMIN_PASSWORD of /admin is never read.
  */
 export function adminPassword(): string | null {
   const value = process.env.REGISTRATION_ADMIN_PASSWORD;
-  if (typeof value !== 'string' || value.length < 16 || value.toLowerCase().includes('makex')) return null;
+  if (typeof value !== 'string') return null;
+  const chars = Array.from(value);
+  if (chars.length < 16 || new Set(chars).size < 10 || /^\d+$/.test(value) || value.toLowerCase().includes('makex')) return null;
   return value;
 }
 

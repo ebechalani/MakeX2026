@@ -3,7 +3,9 @@
 // The student form of the school (Students tab) and of the organiser (design 5.2). It checks with the shared
 // validator before sending, shows the age rule while the date and the category are chosen, warns about a look-alike
 // student, and shows the server's sentences under their fields. The parent gives it a Modal and a fresh key.
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+// The categories come from the page: the form asks the page for them again when it opens, before it refuses an age,
+// and after the server refused one, because the organiser may have changed an age range since (lead decision E4).
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { formatDate, formatMoney } from '@/lib/registration/format';
 import {
   categoryLabel, checkEligibility, dateFromParts, dateParts, findLookalike, fittingCategories, sortCategories,
@@ -24,6 +26,7 @@ export interface StudentFormProps {
   onSubmit: (input: StudentInput & { account_id?: string }) => Promise<ApiResult<{ student: Student }>>;
   onSaved: (message: string) => void;     // parent shows the notice and reloads in the background; it does not close the modal
   onClose: () => void;                    // Cancel, Done, Close and Escape
+  onRefresh?: () => Promise<Category[] | null>; // the page loads its data again: the categories as they are now, or null
 }
 
 type FieldName = 'account_id' | 'first_name' | 'last_name' | 'date_of_birth' | 'category_id' | 'team_name' | 'parent_phone';
@@ -39,6 +42,9 @@ const CHOOSE_ACCOUNT = 'Choose the school or club.';
 const HINT_GOOD = 'text-emerald-300 text-xs mt-1';
 const HINT_BAD = 'text-red-400 text-xs mt-1';
 const SMALL_LABEL = 'block text-white/60 text-xs mb-1';
+const REQUIRED_NOTE = 'Fields marked * must be filled in.';
+// cls.input with px-3: the day and the year are short, and the month needs the room on a phone (final review, finding 15).
+const DOB_INPUT = 'w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-white placeholder-white/50 focus:outline-none focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-400 text-base sm:text-sm transition-colors [color-scheme:dark]';
 
 /** Values that pass validateStudent. They stand in for a wrong field, so that one check finds every wrong field. */
 const VALID: Record<StudentField, string> = {
@@ -65,7 +71,7 @@ function focusField(f: FieldName): void {
 }
 
 export default function StudentForm(props: StudentFormProps) {
-  const { mode, categories, settings, today, students, initial, prefill, accounts, organiser = false, onSubmit, onSaved, onClose } = props;
+  const { mode, categories, settings, today, students, initial, prefill, accounts, organiser = false, onSubmit, onSaved, onClose, onRefresh } = props;
   const pickAccount = mode === 'add' && accounts !== undefined;
   const start = initial ?? prefill;
   const startDob = dateParts(start?.date_of_birth ?? '');
@@ -86,8 +92,21 @@ export default function StudentForm(props: StudentFormProps) {
   const [lookalike, setLookalike] = useState<Student | null>(null);
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(0);
+  // True after the server refused the age or the category while the categories could not be loaded again: the live
+  // hint, made from the old ones, would contradict the server. A change of the date or the category clears it.
+  const [ruleStale, setRuleStale] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const firstRef = useRef<HTMLInputElement>(null);
+
+  // The categories as they are now, once, when the form opens (the page may have been open for hours).
+  useEffect(() => {
+    void onRefresh?.();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The look-alike question takes the focus: its "Add anyway" scrolls into view and reads the warning (finding 7).
+  useEffect(() => {
+    if (lookalike) document.getElementById('lookalike-add')?.focus();
+  }, [lookalike]);
 
   // Active categories, plus the student's current one; all of them for the organiser.
   const offered = useMemo(
@@ -113,10 +132,9 @@ export default function StudentForm(props: StudentFormProps) {
   }, [own, categoryId]);
 
   const currency = settings.currency;
-  const optionText = (c: Category) => {
-    const price = c.price_cents === null ? 'price to be announced' : `${formatMoney(c.price_cents, currency)} per student`;
-    return `${categoryLabel(c)} · ${price}${organiser && !c.active ? ' (closed to schools)' : ''}`;
-  };
+  // The price is under the select, not in the option: a phone cut the option off (final review, finding 15).
+  const optionText = (c: Category) => `${categoryLabel(c)}${organiser && !c.active ? ' (closed to schools)' : ''}`;
+  const priceText = (c: Category) => (c.price_cents === null ? 'Price to be announced.' : `${formatMoney(c.price_cents, currency)} per student.`);
 
   // The age rule, live, once a valid date of birth and a category are chosen. Design 3.2: a change is checked again only
   // when the date of birth or the category changed, as the server does (correctness review 1: an edit of the team name
@@ -136,9 +154,16 @@ export default function StudentForm(props: StudentFormProps) {
     }
   }
 
+  /** Whether the age rule refuses `d` in the category with this id, in a list loaded from the server (false: not in it). */
+  const refusedIn = (list: Category[], id: string, d: string) => {
+    const c = list.find((x) => x.id === id);
+    return c !== undefined && !checkEligibility({ first_name: firstName, last_name: lastName, date_of_birth: d }, c, ref).ok;
+  };
+
   /** A change of the given fields hides their errors and any look-alike warning (it was about the old values). */
   function edited(...names: FieldName[]) {
     setLookalike(null);
+    if (names.includes('date_of_birth') || names.includes('category_id')) setRuleStale(false);
     if (names.some((n) => errors[n] !== undefined)) {
       setErrors((old) => {
         const next: Errors = { ...old };
@@ -168,12 +193,24 @@ export default function StudentForm(props: StudentFormProps) {
       return;
     }
     // The live hint under Category already refuses this age and lists the categories that fit: it stays the one message,
-    // with no request whose answer would repeat it under the date of birth (UX review 13).
+    // with no request whose answer would repeat it under the date of birth (UX review 13). The organiser may have widened
+    // the range since the categories were loaded (README, "Age exceptions"): load them again first, and refuse only if
+    // the rule still refuses. A category that is gone is left to the server, which says so under Category (E4 point 4).
+    let cats = categories;
     if (live && !live.ok) {
-      setErrors({});
-      setLookalike(null);
-      focusField('category_id');
-      return;
+      let fresh: Category[] | null = null;
+      if (onRefresh) {
+        setBusy(true);
+        fresh = await onRefresh();
+        setBusy(false);
+      }
+      if (fresh === null || refusedIn(fresh, categoryId, dob ?? '')) {
+        setErrors({});
+        setLookalike(null);
+        focusField('category_id');
+        return;
+      }
+      cats = fresh;
     }
     const checked = validateStudent(raw, ctx);
     if (!checked.ok) return; // not reached: fieldErrors found nothing
@@ -194,6 +231,22 @@ export default function StudentForm(props: StudentFormProps) {
       team_name: v.team_name ?? '', parent_phone: v.parent_phone ?? '',
     };
     const r = await onSubmit(pickAccount ? { ...input, account_id: accountId } : input);
+    // The server applies the categories as they are now. After it refused the age or the category, load them again, so
+    // that the list and the hint agree with its answer; until then the hint is hidden (lead decision E4, point 4).
+    if (!r.ok && (r.field === 'date_of_birth' || r.field === 'category_id')) {
+      setRuleStale(true);
+      const fresh = onRefresh ? await onRefresh() : null;
+      if (fresh !== null) {
+        setRuleStale(false);
+        if (r.field === 'date_of_birth' && refusedIn(fresh, v.category_id, v.date_of_birth)) {
+          // The hint under Category now refuses this age and lists the categories that fit: the one message (UX review 13).
+          setBusy(false);
+          setErrors({});
+          focusField('category_id');
+          return;
+        }
+      }
+    }
     setBusy(false);
     if (!r.ok) {
       if (isField(r.field)) {
@@ -212,7 +265,7 @@ export default function StudentForm(props: StudentFormProps) {
       return;
     }
     onSaved('Student added.');
-    const c = categories.find((x) => x.id === v.category_id);
+    const c = cats.find((x) => x.id === v.category_id);
     setSuccess(`${v.first_name} ${v.last_name} added to ${c ? categoryLabel(c) : 'the category'}. Add the next student or press Done.`);
     setAdded((n) => n + 1);
     setFirstName('');
@@ -233,14 +286,18 @@ export default function StudentForm(props: StudentFormProps) {
   };
 
   const dobDescribedBy = errors.date_of_birth ? 'date_of_birth-error' : undefined;
+  const shownLive = ruleStale ? null : live;
 
   return (
     <form ref={formRef} noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
-      {success && <Notice tone="success">{success}</Notice>}
+      {/* Always in the form, so that a screen reader reads each new success line (finding 9); the box below has no role. */}
+      <p role="status" className="sr-only">{success ?? ''}</p>
+      {success && <Notice tone="success" live={false}>{success}</Notice>}
+      <p className={cls.muted}>{REQUIRED_NOTE}</p>
 
       {pickAccount && (
         <Field label="School or club *" htmlFor="account_id" error={errors.account_id}>
-          <select id="account_id" autoFocus value={accountId} aria-invalid={errors.account_id !== undefined}
+          <select id="account_id" autoFocus value={accountId} aria-required="true" aria-invalid={errors.account_id !== undefined}
             aria-describedby={describedBy('account_id', false, errors.account_id)}
             onChange={(e) => { setAccountId(e.target.value); edited('account_id'); }} className={cls.select}>
             <option value="">Select…</option>
@@ -252,29 +309,31 @@ export default function StudentForm(props: StudentFormProps) {
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="First name *" htmlFor="first_name" error={errors.first_name}>
           <input ref={firstRef} id="first_name" type="text" autoFocus={!pickAccount && !prefill} autoComplete="off"
-            autoCapitalize="words" autoCorrect="off" spellCheck={false} value={firstName} aria-invalid={errors.first_name !== undefined}
+            autoCapitalize="words" autoCorrect="off" spellCheck={false} value={firstName} aria-required="true"
+            aria-invalid={errors.first_name !== undefined}
             aria-describedby={describedBy('first_name', false, errors.first_name)}
             onChange={(e) => { setFirstName(e.target.value); edited('first_name'); }} className={cls.input} />
         </Field>
         <Field label="Last name *" htmlFor="last_name" error={errors.last_name}>
           <input id="last_name" type="text" autoComplete="off" autoCapitalize="words" autoCorrect="off" spellCheck={false}
-            value={lastName} aria-invalid={errors.last_name !== undefined} aria-describedby={describedBy('last_name', false, errors.last_name)}
+            value={lastName} aria-required="true" aria-invalid={errors.last_name !== undefined} aria-describedby={describedBy('last_name', false, errors.last_name)}
             onChange={(e) => { setLastName(e.target.value); edited('last_name'); }} className={cls.input} />
         </Field>
       </div>
 
       <fieldset className="min-w-0">
         <legend className={cls.label}>Date of birth *</legend>
-        <div className="grid grid-cols-[4.5rem_1fr_6rem] gap-2">
+        <div className="grid grid-cols-[3.5rem_minmax(0,1fr)_4.5rem] gap-2">
           <div>
             <label htmlFor="dob_day" className={SMALL_LABEL}>Day</label>
             <input id="dob_day" type="text" inputMode="numeric" maxLength={2} placeholder="DD" autoComplete="off" value={day}
-              aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
-              onChange={(e) => { setDay(e.target.value); edited('date_of_birth'); }} className={cls.input} />
+              aria-required="true" aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
+              onChange={(e) => { setDay(e.target.value); edited('date_of_birth'); }} className={DOB_INPUT} />
           </div>
           <div>
             <label htmlFor="dob_month" className={SMALL_LABEL}>Month</label>
-            <select id="dob_month" value={month} aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
+            <select id="dob_month" value={month} aria-required="true" aria-invalid={errors.date_of_birth !== undefined}
+              aria-describedby={dobDescribedBy}
               onChange={(e) => { setMonth(e.target.value); edited('date_of_birth'); }} className={cls.select}>
               <option value="">Month…</option>
               {MONTHS.map((name, i) => <option key={name} value={String(i + 1)}>{name}</option>)}
@@ -283,8 +342,8 @@ export default function StudentForm(props: StudentFormProps) {
           <div>
             <label htmlFor="dob_year" className={SMALL_LABEL}>Year</label>
             <input id="dob_year" type="text" inputMode="numeric" maxLength={4} placeholder="YYYY" autoComplete="off" value={year}
-              aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
-              onChange={(e) => { setYear(e.target.value); edited('date_of_birth'); }} className={cls.input} />
+              aria-required="true" aria-invalid={errors.date_of_birth !== undefined} aria-describedby={dobDescribedBy}
+              onChange={(e) => { setYear(e.target.value); edited('date_of_birth'); }} className={DOB_INPUT} />
           </div>
         </div>
         {errors.date_of_birth && <p id="date_of_birth-error" role="alert" className={cls.fieldError}>{errors.date_of_birth}</p>}
@@ -292,15 +351,18 @@ export default function StudentForm(props: StudentFormProps) {
 
       <Field label="Category *" htmlFor="category_id" error={errors.category_id}
         hint={settings.allow_multi_category ? undefined : 'A student can be registered in one category only.'}>
-        <select id="category_id" autoFocus={!pickAccount && prefill !== undefined} value={categoryId}
-          aria-invalid={errors.category_id !== undefined || (live !== null && !live.ok)}
-          aria-describedby={[describedBy('category_id', !settings.allow_multi_category, errors.category_id), live ? 'category_id-live' : '']
-            .filter((x) => x).join(' ') || undefined}
+        <select id="category_id" autoFocus={!pickAccount && prefill !== undefined} value={categoryId} aria-required="true"
+          aria-invalid={errors.category_id !== undefined || (shownLive !== null && !shownLive.ok)}
+          aria-describedby={[
+            category ? 'category_id-price' : '', describedBy('category_id', !settings.allow_multi_category, errors.category_id),
+            shownLive ? 'category_id-live' : '',
+          ].filter((x) => x).join(' ') || undefined}
           onChange={(e) => { setCategoryId(e.target.value); edited('category_id', 'date_of_birth'); }} className={cls.select}>
           <option value="">Select…</option>
           {offered.map((c) => <option key={c.id} value={c.id}>{optionText(c)}</option>)}
         </select>
-        {live && <p id="category_id-live" role="status" className={live.ok ? HINT_GOOD : HINT_BAD}>{live.text}</p>}
+        {category && <p id="category_id-price" className={cls.hint}>{priceText(category)}</p>}
+        {shownLive && <p id="category_id-live" role="status" className={shownLive.ok ? HINT_GOOD : HINT_BAD}>{shownLive.text}</p>}
       </Field>
 
       <Field label="Team name" htmlFor="team_name" hint="Optional. Students with the same team name are grouped in one team."
@@ -324,10 +386,16 @@ export default function StudentForm(props: StudentFormProps) {
 
       {lookalike && (
         <Notice tone="warning">
-          <p>{`Already registered with the same date of birth: ${lookalike.first_name} ${lookalike.last_name} (${lookLabel(lookalike)}). Add anyway?`}</p>
+          <p id="lookalike-text">{`Already registered with the same date of birth: ${lookalike.first_name} ${lookalike.last_name} (${lookLabel(lookalike)}). Add anyway?`}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={() => void submit(undefined, true)} className={cls.btnApprove}>Add anyway</button>
-            <button type="button" onClick={() => setLookalike(null)} className={cls.btnRow}>Cancel</button>
+            <button id="lookalike-add" type="button" aria-describedby="lookalike-text" disabled={busy}
+              onClick={() => void submit(undefined, true)} className={cls.btnApprove}>
+              Add anyway
+            </button>
+            {/* Not "Cancel": the dialog's own Cancel closes it (final review, finding 7). */}
+            <button type="button" onClick={() => { setLookalike(null); firstRef.current?.focus(); }} className={cls.btnRow}>
+              Do not add
+            </button>
           </div>
         </Notice>
       )}

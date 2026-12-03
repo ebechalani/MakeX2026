@@ -27,7 +27,7 @@ import {
 
 const T1 = '2026-11-21T09:00:00.000Z';
 const REJECTED = payment(1, 1, { status: 'rejected', review_note: 'Wrong amount', reviewed_at: '2026-11-21T09:00:00.000Z' });
-const schoolProps = { reload: async () => true, notify: noop };
+const schoolProps = { reload: async () => null, notify: noop }; // the school's reload resolves to its dashboard, or null
 const adminProps = { reload: resolved, notify: noop };
 
 describe('school Payments tab', () => {
@@ -37,7 +37,7 @@ describe('school Payments tab', () => {
     assert.ok(cards, 'a list of cards for phones');
     assert.match(textOf(cards[1]), /Rejected USD 120\.50 18 November 2026 · OMT · OMT-1 Note: Wrong amount/);
     assert.match(cards[1], /class="mt-2 break-words text-sm text-red-300"/);
-    assert.match(html, /<div class="[^"]*hidden sm:block">\s*<table/);
+    assert.match(html, /<div class="[^"]*hidden sm:block"[^>]*>\s*<table/);
     assert.equal(html.includes('sticky right-0'), false, 'no sticky column over the status and the note');
   });
 
@@ -141,7 +141,8 @@ describe('student form', () => {
     const html = form('add');
     assert.match(tagWithId(html, 'team_name'), /aria-describedby="team_name-hint"/);
     assert.match(tagWithId(html, 'parent_phone'), /aria-describedby="parent_phone-hint"/);
-    assert.match(tagWithId(html, 'category_id'), /aria-describedby="category_id-live"/);
+    // The price line under the select is read too (final review, finding 15).
+    assert.match(tagWithId(html, 'category_id'), /aria-describedby="category_id-price category_id-live"/);
     assert.match(html, /<p id="category_id-live" role="status"/);
   });
 });
@@ -209,7 +210,7 @@ describe('organiser tabs', () => {
     const data = adminOverview([account(1)], [student(1, 1, 'drone')], [REJECTED, payment(2, 1)]);
     const payments = render(h(AdminPaymentsTab, { ...adminProps, data }));
     assert.match(payments, /<span class="sr-only">Reviewed on <\/span>/);
-    const frames = payments.match(/<div class="[^"]*overflow-x-auto[^"]*">/g) ?? [];
+    const frames = payments.match(/<div class="[^"]*overflow-x-auto[^"]*"[^>]*>/g) ?? [];
     assert.equal(frames.length, 2, 'the queue and All payments');
     for (const frame of frames) assert.match(frame, /[" ]relative[ "]/);
   });
@@ -253,7 +254,7 @@ describe('shared parts', () => {
     assert.match(cls.btnPrimary, /hover:bg-blue-700/);
     assert.match(cls.authInput, /focus:ring-2 focus:ring-blue-500 focus:border-blue-500/);
     assert.match(cls.input, /placeholder-white\/50/);
-    assert.match(cls.tabUnderline, /^px-2\.5 sm:px-4 /);
+    assert.match(cls.tabUnderline, /^px-2 sm:px-4 /); // final review, finding 21: px-2.5 cut the Account tab at 360
     assert.match(cls.btnRow, /px-3 py-2 sm:px-2\.5 sm:py-1/);
     // No page of the portal keeps a colour that failed the measurement.
     const root = join(process.cwd(), 'src/app/registration');

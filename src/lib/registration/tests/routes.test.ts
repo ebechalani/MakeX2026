@@ -134,6 +134,34 @@ function paymentForm(over: Record<string, string> = {}, receipt: File | null = p
   return form;
 }
 const WAITING = 'You have 20 payment receipts that are not verified yet. Please wait until MakeX Lebanon verifies them.';
+/** Data review, finding 9: a refusal caused by uploads sent at the same moment, while fewer than 20 receipts wait. */
+const RECEIPTS_BUSY = 'Other receipts were being sent at the same moment. Please try again.';
+const CAP = 'A school or club can have at most 500 registrations. Please contact MakeX Lebanon.';
+const STUDENTS_BUSY = 'Other registrations were being saved at the same moment. Please try again.';
+const SAME_CHILD = 'This child was being registered in another category at the same moment. Reload the list and try again.';
+
+/**
+ * Holds the first `n` calls of a store method until all of them have been made (or 2 seconds passed), so that requests
+ * sent at once read the same state before any of them writes. Returns the function that puts the method back.
+ */
+function holdFirstCalls<T extends object, K extends keyof T>(obj: T, key: K, n: number): () => void {
+  const original = obj[key] as unknown as (...args: unknown[]) => Promise<unknown>;
+  const waiting: (() => void)[] = [];
+  let calls = 0;
+  (obj as Record<K, unknown>)[key] = async (...args: unknown[]) => {
+    const result = await original.apply(obj, args);
+    calls += 1;
+    if (calls <= n) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+        if (waiting.length === n) waiting.forEach((w) => w());
+        setTimeout(resolve, 2000);
+      });
+    }
+    return result;
+  };
+  return () => { (obj as Record<K, unknown>)[key] = original as unknown as T[K]; };
+}
 /** The row an upload holds in reg_login_attempts while it runs (route 9, payments/route.ts: at most 20 receipts wait). */
 const receiptSlotKey = (accountId: string) => attemptKey('account', `receipt:${accountId}`);
 
@@ -220,7 +248,9 @@ describe('1. sign-up', () => {
   test('a lone UTF-16 surrogate, which Postgres refuses (500), → 400 with the field; an emoji is fine', async () => {
     const res = await signup(signupBody({ org_name: 'Cedar \uD800 School' }));
     assert.equal(res.status, 400);
-    assert.deepEqual(await bodyOf(res), { error: 'Enter the name of the school or club (2 to 120 characters).', field: 'org_name' });
+    assert.deepEqual(await bodyOf(res), {
+      error: 'The name of the school or club contains a hidden character (often copied with the text). Type it again.', field: 'org_name',
+    }, 'lead decision E5');
     assert.equal((await demo().accounts.list()).length, 0);
     const emoji = await signUp({ org_name: 'Cedar \u{1F332} School' });
     assert.equal((await dashboard(emoji.cookie)).account.org_name, 'Cedar \u{1F332} School');
@@ -293,7 +323,10 @@ describe('2. log-in', () => {
   });
 
   test('a malformed username or no password → 400 with one sentence and no field', async () => {
-    for (const body of [{ username: 'ab', password: 'x' }, { username: 'school-1', password: '' }, { username: 5, password: 'x' }, {}]) {
+    const short = await loginPOST(jsonReq('/api/registration/login', { username: 'ab', password: 'x' }, { headers: { 'x-real-ip': freshIp() } }));
+    assert.equal(short.status, 400);
+    assert.match(((await bodyOf(short)) as { error: string }).error, /^This is not a username\./);
+    for (const body of [{ username: 'school-1', password: '' }, { username: 5, password: 'x' }, {}]) {
       const res = await loginPOST(jsonReq('/api/registration/login', body, { headers: { 'x-real-ip': freshIp() } }));
       assert.equal(res.status, 400);
       assert.deepEqual(await bodyOf(res), { error: 'Enter your username and password.' });
@@ -380,7 +413,7 @@ describe('3. a pending school', () => {
 // ---------------------------------------------------------------- 4
 
 describe('4. organiser log-in', () => {
-  const NOT_SET_UP = 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters, without the word makex) in Vercel and redeploy.';
+  const NOT_SET_UP = 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters with at least 10 different ones, not only digits, without the word makex) in Vercel and redeploy.';
 
   test('REGISTRATION_ADMIN_PASSWORD unset, of 10 characters or containing MakeX → 503; the legacy ADMIN_PASSWORD is never used', async () => {
     const legacy = process.env.ADMIN_PASSWORD;
@@ -543,7 +576,8 @@ describe('5. an approved school adds students', () => {
     const kept = results.filter((r) => r.status === 201).length;
     for (const r of results.filter((x) => x.status !== 201)) {
       assert.equal(r.status, 400);
-      assert.deepEqual(await bodyOf(r), { error: 'A school or club can have at most 500 registrations. Please contact MakeX Lebanon.' });
+      const { error } = (await bodyOf(r)) as { error: string };
+      assert.ok(error === CAP || error === STUDENTS_BUSY, error);
     }
     assert.ok(kept <= 10, `${kept} of 40 adds kept`);
     assert.equal((await demo().students.list({ accountId: s.id })).length, 490 + kept);
@@ -839,7 +873,8 @@ describe('8. payments', () => {
     const kept = results.filter((r) => r.status === 201).length;
     for (const r of results.filter((x) => x.status !== 201)) {
       assert.equal(r.status, 429);
-      assert.deepEqual(await bodyOf(r), { error: WAITING });
+      const { error } = (await bodyOf(r)) as { error: string };
+      assert.ok(error === WAITING || error === RECEIPTS_BUSY, error);
     }
     assert.ok(kept <= 20, `${kept} of 40 receipts kept`);
     assert.equal((await demo().payments.list({ accountId: s.id })).filter((p) => p.status === 'pending').length, kept);
@@ -854,7 +889,7 @@ describe('8. payments', () => {
     const [inProgress] = await demo().attempts.record([{ scope: 'account', key_hash: slot }]);
     const res = await sendPayment(s.cookie, paymentForm());
     assert.equal(res.status, 429);
-    assert.deepEqual(await bodyOf(res), { error: WAITING });
+    assert.deepEqual(await bodyOf(res), { error: RECEIPTS_BUSY }, '19 wait: another upload is the reason');
     assert.equal((await demo().attempts.since([slot], new Date(0))).length, 1, 'only the slot of the upload in progress is left');
     assert.equal(demo().files.size, 19, 'the refused receipt was not stored');
     await demo().attempts.remove([inProgress]);
@@ -1497,5 +1532,185 @@ describe('17. auth sweep', () => {
       const d = await dashboard(s.cookie);
       assert.deepEqual([d.account.status, d.students, d.statement], [status, [], null], 'the status screen data only');
     }
+  });
+});
+
+// ---------------------------------------------------------------- 18
+
+describe('18. final review: lost answers, requests sent at the same moment, the currency lock', () => {
+  test('a payment insert that is saved but whose answer is lost keeps its receipt and answers 201 (data review, finding 1)', async () => {
+    const s = await approvedSchool();
+    const store = demo();
+    const insert = store.payments.insert;
+    store.payments.insert = async (row, now) => {
+      await insert.call(store.payments, row, now); // saved...
+      throw new Error('payment insert: AbortError: This operation was aborted'); // ...but the answer never came back
+    };
+    let res: Response;
+    try {
+      ({ value: res } = await quietly(() => sendPayment(s.cookie, paymentForm())));
+    } finally {
+      store.payments.insert = insert;
+    }
+    assert.equal(res.status, 201);
+    const { payment } = (await res.json()) as { payment: Payment };
+    assert.equal('receipt_path' in payment, false, 'the storage path never goes to the browser');
+    const record = await store.payments.byId(payment.id);
+    assert.ok(record && store.files.has(record.receipt_path), 'the saved payment keeps its receipt file');
+    assert.equal(store.files.size, 1);
+    assert.deepEqual(await store.attempts.since([receiptSlotKey(s.id)], new Date(0)), [], 'the slot is given back');
+  });
+
+  test('a receipt upload whose answer is lost leaves no file behind', async () => {
+    const s = await approvedSchool();
+    const store = demo();
+    const put = store.receipts.put;
+    store.receipts.put = async (path, bytes, type) => {
+      await put.call(store.receipts, path, bytes, type); // stored...
+      throw new Error('receipt upload failed: fetch failed'); // ...but the answer never came back
+    };
+    let res: Response;
+    try {
+      ({ value: res } = await quietly(() => sendPayment(s.cookie, paymentForm())));
+    } finally {
+      store.receipts.put = put;
+    }
+    assert.equal(res.status, 500);
+    assert.equal(store.files.size, 0);
+    assert.deepEqual(await store.payments.list({ accountId: s.id }), []);
+  });
+
+  test('the receipt cap reads the slots, then the payments: an upload that ends between the two reads still counts (data review, finding 2)', async () => {
+    const s = await approvedSchool();
+    for (let i = 0; i < 19; i += 1) await storedPayment(s.id);
+    const store = demo();
+    const [other] = await store.attempts.record([{ scope: 'account', key_hash: receiptSlotKey(s.id) }]); // upload X is running
+    const since = store.attempts.since;
+    const list = store.payments.list;
+    let lists = 0;
+    store.attempts.since = async (keys, from) => {
+      await new Promise((r) => setTimeout(r, 5)); // the slots come back late
+      return since.call(store.attempts, keys, from);
+    };
+    store.payments.list = async (filter) => {
+      const rows = await list.call(store.payments, filter);
+      lists += 1;
+      if (lists === 2) {
+        // The read inside the slot check: upload X ends now, its payment saved first, then its slot given back.
+        await storedPayment(s.id);
+        await store.attempts.remove([other]);
+      }
+      return rows;
+    };
+    let res: Response;
+    try {
+      res = await sendPayment(s.cookie, paymentForm());
+    } finally {
+      store.attempts.since = since;
+      store.payments.list = list;
+    }
+    assert.equal(res.status, 429);
+    assert.deepEqual(await bodyOf(res), { error: RECEIPTS_BUSY });
+    assert.equal((await store.payments.list({ accountId: s.id })).filter((p) => p.status === 'pending').length, 20, 'never 21');
+  });
+
+  test('the same child added to two categories at the same moment, one category per child: at most one is kept (data review, finding 3)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    assert.equal((await saveSettings(admin, { allow_multi_category: false })).status, 200);
+    const [drone, soccer] = [await category('drone'), await category('capelli-soccer')];
+    const restore = holdFirstCalls(demo().students, 'list', 2); // both duplicate checks read the list before either insert
+    let results: Response[];
+    try {
+      results = await Promise.all([addStudent(s.cookie, studentBody(drone.id)), addStudent(s.cookie, studentBody(soccer.id))]);
+    } finally {
+      restore();
+    }
+    const kept = await demo().students.list({ accountId: s.id });
+    assert.ok(kept.length <= 1, `${kept.length} registrations of one child`);
+    assert.equal(results.filter((r) => r.status === 201).length, kept.length);
+    for (const r of results.filter((x) => x.status !== 201)) {
+      assert.equal(r.status, 409);
+      assert.deepEqual(await bodyOf(r), { error: SAME_CHILD });
+    }
+    // Afterwards one add goes through and the other gets the usual duplicate sentence.
+    if (kept.length === 0) await added(s.cookie, studentBody(drone.id));
+    const again = await addStudent(s.cookie, studentBody(soccer.id));
+    assert.equal(again.status, 409);
+  });
+
+  test('two registrations changed into the same child at the same moment: at most one change is kept, the other is put back', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const [drone, soccer] = [await category('drone'), await category('capelli-soccer')];
+    const a = await added(s.cookie, studentBody(drone.id, { first_name: 'Rami' }));
+    const b = await added(s.cookie, studentBody(soccer.id, { first_name: 'Sami' }));
+    assert.equal((await saveSettings(admin, { allow_multi_category: false })).status, 200);
+    const restore = holdFirstCalls(demo().students, 'list', 2);
+    let results: Response[];
+    try {
+      results = await Promise.all([editStudent(s.cookie, a.id, studentBody(drone.id)), editStudent(s.cookie, b.id, studentBody(soccer.id))]);
+    } finally {
+      restore();
+    }
+    const rows = await demo().students.list({ accountId: s.id });
+    assert.equal(rows.length, 2, 'no registration is lost');
+    assert.ok(rows.filter((r) => r.first_name === 'Ali').length <= 1, 'the child is in one category only');
+    for (const [i, r] of results.entries()) {
+      const before = i === 0 ? a : b;
+      const now = rows.find((x) => x.id === before.id);
+      if (r.status === 200) assert.equal(now?.first_name, 'Ali');
+      else {
+        assert.equal(r.status, 409);
+        assert.deepEqual(await bodyOf(r), { error: SAME_CHILD });
+        assert.equal(now?.first_name, before.first_name, 'put back');
+      }
+    }
+  });
+
+  test('with 499 registrations, two adds at the same moment are refused with "try again", not with the cap (data review, finding 9)', async () => {
+    const s = await approvedSchool();
+    const drone = await category('drone');
+    await storedStudents(s.id, drone.id, 499);
+    const restore = holdFirstCalls(demo().students, 'list', 2);
+    let results: Response[];
+    try {
+      results = await Promise.all([addStudent(s.cookie, studentBody(drone.id)), addStudent(s.cookie, studentBody(drone.id, { first_name: 'Sara' }))]);
+    } finally {
+      restore();
+    }
+    for (const r of results.filter((x) => x.status !== 201)) {
+      assert.equal(r.status, 400);
+      assert.deepEqual(await bodyOf(r), { error: STUDENTS_BUSY });
+    }
+    assert.ok((await demo().students.list({ accountId: s.id })).length <= 500);
+  });
+
+  test('the currency is checked again after the organiser password, just before the write (data review, finding 6)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const store = demo();
+    const record = store.attempts.record;
+    store.attempts.record = async (rows) => {
+      if (rows.some((r) => r.scope === 'admin_ip')) await storedPayment(s.id); // a first payment arrives while the password is checked
+      return record.call(store.attempts, rows);
+    };
+    let res: Response;
+    try {
+      res = await saveSettings(admin, { currency: 'EUR' });
+    } finally {
+      store.attempts.record = record;
+    }
+    assert.equal(res.status, 400);
+    assert.deepEqual(await bodyOf(res), { error: 'The currency cannot be changed once prices or payments exist.', field: 'currency' });
+    assert.equal((await store.settings.get()).currency, 'USD');
+  });
+
+  test('log-in with an e-mail address as the username → 400 with the username sentence (phones review, finding 3)', async () => {
+    const res = await login('coach@example.org', 'whatever');
+    assert.equal(res.status, 400);
+    assert.deepEqual(await bodyOf(res), {
+      error: 'This is not a username. Use the username you chose when you signed up (letters, digits, dot, dash or underscore, no spaces), not your e-mail address.',
+    });
   });
 });

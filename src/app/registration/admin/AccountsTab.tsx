@@ -3,7 +3,7 @@
 // The organiser's accounts (design 5.4, Accounts): search, a status filter, approve / reject / suspend / reactivate,
 // and the password reset, which asks for the organiser password and then shows the new password once.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { WA, formatDateTime } from '@/lib/registration/format';
+import { WA, formatDateTime, formatPhone } from '@/lib/registration/format';
 import { phoneSearchDigits, searchMatches } from '@/lib/registration/logic';
 import { ORG_TYPE_LABELS } from '@/lib/registration/types';
 import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
@@ -13,6 +13,7 @@ import PasswordInput from '../PasswordInput';
 import { api } from '../request';
 import { Modal } from '../Modal';
 import { Badge, Field, Notice, WhatsAppButton, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
 import type { AdminTabProps } from './page';
 
 type Filter = 'all' | AccountStatus;
@@ -40,9 +41,18 @@ const DONE_TEXT: Record<Action, (org: string) => string> = {
   suspend: (org) => `${org} is suspended.`,
   reactivate: (org) => `${org} is active again.`,
 };
-const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[11rem]';
-const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
-const LINK = 'block text-blue-300 hover:underline break-words';
+// 9rem on a phone, where the e-mail may wrap (LINK_PHONE): the cell and the 141 px actions column fit a 360 px screen.
+const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[9rem] sm:min-w-[11rem]';
+// A 24 px tap target at least (WCAG 2.5.8; final review, finding 13).
+const LINK = 'block py-1 text-blue-300 hover:underline break-words';
+// The phone block may break a long e-mail anywhere: break-words does not make a table cell narrower, so one long address
+// kept the table wider than a 360 px phone (fixC walk).
+const LINK_PHONE = 'block py-1 text-blue-300 hover:underline wrap-anywhere';
+// On a phone the contact, the username, the sign-up date and the status sit under the name, and their columns are hidden:
+// the sticky actions column covered them (lead decision E4, point 1).
+const TH_WIDE_ONLY = 'hidden text-left px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap sm:table-cell';
+const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
+const TD_WIDE_ONLY_NOWRAP = 'hidden px-3 py-2.5 text-white/80 align-top whitespace-nowrap sm:table-cell';
 // Left-aligned, like the visible Actions header above them.
 const ROW_BUTTONS = 'flex flex-col items-start gap-1 sm:flex-row sm:items-center';
 
@@ -53,6 +63,13 @@ const byName = (a: Account, b: Account) =>
   a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** The WhatsApp text that goes with an account's status (a pending account has none). */
+/** An e-mail address that a narrow phone cell breaks after the @ rather than at any letter. */
+function EmailText({ email }: { email: string }) {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return <>{email}</>;
+  return <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
+}
+
 function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window']): string | null {
   if (a.status === 'approved') return WA.approved(a, origin, w);
   if (a.status === 'rejected') return WA.rejected(a);
@@ -230,15 +247,15 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
           <p className="text-sm text-white/60">{emptyText}</p>
         </div>
       ) : (
-        <div className={cls.tableWrap}>
+        <TableFrame label="Accounts">
           <table className={cls.table}>
             <thead className={cls.thead}>
               <tr>
                 <th className={cls.th}>School or club</th>
-                <th className={cls.th}>Contact</th>
-                <th className={cls.th}>Username</th>
-                <th className={cls.th}>Signed up</th>
-                <th className={cls.th}>Status</th>
+                <th className={TH_WIDE_ONLY}>Contact</th>
+                <th className={TH_WIDE_ONLY}>Username</th>
+                <th className={TH_WIDE_ONLY}>Signed up</th>
+                <th className={TH_WIDE_ONLY}>Status</th>
                 <th className={cls.thAction}>Actions</th>
               </tr>
             </thead>
@@ -251,37 +268,60 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
                   <tr key={a.id} className={cls.tr}>
                     <td className={TD_NAME}>
                       <div className="font-semibold break-words">{a.org_name}</div>
-                      <div className="text-xs text-white/50">{ORG_TYPE_LABELS[a.org_type]}</div>
+                      <div className="text-xs text-white/60">{ORG_TYPE_LABELS[a.org_type]}</div>
                       {warnings.map((w) => <div key={w} className="mt-1 text-xs text-amber-300">{w}</div>)}
+                      <div className="mt-1 space-y-0.5 text-sm wrap-anywhere sm:hidden">
+                        <div className="text-white/80 wrap-anywhere">{a.contact_name}</div>
+                        <a href={`tel:${a.phone}`} className={LINK_PHONE}>{formatPhone(a.phone)}</a>
+                        <a href={mailtoHref(a.email)} className={LINK_PHONE}><EmailText email={a.email} /></a>
+                        <div className="text-xs text-white/60 wrap-anywhere">{`${a.username} · signed up ${formatDateTime(a.created_at)}`}</div>
+                        <div className="pt-1"><Badge status={a.status} /></div>
+                      </div>
                     </td>
-                    <td className={`${cls.td} min-w-[12rem]`}>
+                    <td className={`${TD_WIDE_ONLY} min-w-[12rem]`}>
                       <div>{a.contact_name}</div>
-                      <a href={`tel:${a.phone}`} className={LINK}>{a.phone}</a>
+                      <a href={`tel:${a.phone}`} className={LINK}>{formatPhone(a.phone)}</a>
                       {/* A % in the address is written %25, so that a mail client that decodes the link gets the address as
                           typed and no extra ?cc= or body (security review of the pages, finding 5). */}
                       <a href={mailtoHref(a.email)} className={LINK}>{a.email}</a>
                     </td>
-                    <td className={TD_NOWRAP}>{a.username}</td>
-                    <td className={TD_NOWRAP}>{formatDateTime(a.created_at)}</td>
-                    <td className={cls.td}><Badge status={a.status} /></td>
+                    <td className={TD_WIDE_ONLY_NOWRAP}>{a.username}</td>
+                    <td className={TD_WIDE_ONLY_NOWRAP}>{formatDateTime(a.created_at)}</td>
+                    <td className={TD_WIDE_ONLY}><Badge status={a.status} /></td>
                     <td className={cls.tdAction}>
                       <div className={ROW_BUTTONS}>
                         {a.status === 'pending' && (
                           <>
-                            <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}>Approve</button>
-                            <button type="button" disabled={busy} onClick={() => void act(a, 'reject')} className={cls.btnDanger}>Reject</button>
+                            <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}
+                              aria-label={`Approve ${a.org_name}`}>
+                              Approve
+                            </button>
+                            <button type="button" disabled={busy} onClick={() => void act(a, 'reject')} className={cls.btnDanger}
+                              aria-label={`Reject ${a.org_name}`}>
+                              Reject
+                            </button>
                           </>
                         )}
                         {a.status === 'approved' && (
-                          <button type="button" disabled={busy} onClick={() => void act(a, 'suspend')} className={cls.btnDanger}>Suspend</button>
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'suspend')} className={cls.btnDanger}
+                            aria-label={`Suspend ${a.org_name}`}>
+                            Suspend
+                          </button>
                         )}
                         {a.status === 'rejected' && (
-                          <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}>Approve</button>
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'approve')} className={cls.btnApprove}
+                            aria-label={`Approve ${a.org_name}`}>
+                            Approve
+                          </button>
                         )}
                         {a.status === 'suspended' && (
-                          <button type="button" disabled={busy} onClick={() => void act(a, 'reactivate')} className={cls.btnApprove}>Reactivate</button>
+                          <button type="button" disabled={busy} onClick={() => void act(a, 'reactivate')} className={cls.btnApprove}
+                            aria-label={`Reactivate ${a.org_name}`}>
+                            Reactivate
+                          </button>
                         )}
-                        <button type="button" disabled={busy} onClick={() => { setError(null); setResetting(a); }} className={cls.btnRow}>
+                        <button type="button" disabled={busy} onClick={() => { setError(null); setResetting(a); }} className={cls.btnRow}
+                          aria-label={`Reset the password of ${a.org_name}`}>
                           Reset password
                         </button>
                         {message !== null && <WhatsAppButton phone={a.phone} text={message} small />}
@@ -292,7 +332,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
               })}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
 
       {resetting && (

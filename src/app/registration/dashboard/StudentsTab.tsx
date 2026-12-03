@@ -12,6 +12,7 @@ import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
 import { Modal } from '../Modal';
 import { CategoryGuide, Notice, cls } from '../ui';
+import { TableFrame } from '../TableFrame';
 
 type FormTarget = { mode: 'add'; prefill?: Partial<StudentInput> } | { mode: 'edit'; student: Student };
 
@@ -22,7 +23,7 @@ const TD_WIDE_ONLY_NOWRAP = `${TD_WIDE_ONLY} whitespace-nowrap`;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export default function StudentsTab({ data, reload, notify, startAdding }: {
-  data: SchoolDashboard; reload: () => Promise<unknown>; notify: (text: string | null) => void; startAdding: boolean;
+  data: SchoolDashboard; reload: () => Promise<SchoolDashboard | null>; notify: (text: string | null) => void; startAdding: boolean;
 }) {
   const router = useRouter();
   const [form, setForm] = useState<(FormTarget & { key: number }) | null>(null);
@@ -115,7 +116,7 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
               <h2 className={cls.h2}>{label}</h2>
               <p className={cls.muted}>{`${price} · ${plural(rows.length, 'registration', 'registrations')}`}</p>
             </div>
-            <div className={cls.tableWrap}>
+            <TableFrame label={`Students in ${label}`}>
               <table className={cls.table}>
                 <thead className={cls.thead}>
                   <tr>
@@ -144,16 +145,21 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
                       {open && (
                         <td className={cls.tdAction}>
                           <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-1">
-                            <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}>Edit</button>
+                            <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}
+                              aria-label={`Edit ${s.first_name} ${s.last_name}`}>
+                              Edit
+                            </button>
                             {multi && (
-                              <button type="button" className={cls.btnRow} onClick={() => openForm({
+                              <button type="button" className={cls.btnRow} aria-label={`Add ${s.first_name} ${s.last_name} to another category`}
+                                onClick={() => openForm({
                                 mode: 'add',
                                 prefill: { first_name: s.first_name, last_name: s.last_name, date_of_birth: s.date_of_birth, parent_phone: s.parent_phone ?? '' },
                               })}>
                                 Add to another category
                               </button>
                             )}
-                            <button type="button" disabled={busyId === s.id} onClick={() => void remove(s, label)} className={cls.btnRowDanger}>
+                            <button type="button" disabled={busyId === s.id} onClick={() => void remove(s, label)} className={cls.btnRowDanger}
+                              aria-label={`Remove ${s.first_name} ${s.last_name} from ${label}`}>
                               Remove
                             </button>
                           </div>
@@ -163,7 +169,7 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           </section>
         );
       })}
@@ -185,6 +191,7 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
               void reload();
             }}
             onClose={() => setForm(null)}
+            onRefresh={async () => (await reload())?.categories ?? null}
           />
         </Modal>
       )}

@@ -8,7 +8,7 @@ const pages = [
     gradient: 'from-blue-700 to-indigo-900',
     border: 'border-blue-600',
     badge: 'Season 2027',
-    badgeColor: 'bg-blue-500',
+    badgeColor: 'bg-blue-600', // 5.25:1 behind the white text (Registration 2027 final review, finding 14)
     wide: true,
     icon: (
       <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -148,9 +148,9 @@ export default function Home() {
               </div>
               <div>
                 <h2 className="text-xl font-bold text-white mb-1">{p.label}</h2>
-                <p className="text-white/60 text-sm leading-relaxed">{p.description}</p>
+                <p className="text-white/80 text-sm leading-relaxed">{p.description}</p>
               </div>
-              <div className="flex items-center gap-1 text-white/40 text-xs font-medium group-hover:text-white/60 transition-colors">
+              <div className="flex items-center gap-1 text-white/80 text-xs font-medium group-hover:text-white transition-colors">
                 Open
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />

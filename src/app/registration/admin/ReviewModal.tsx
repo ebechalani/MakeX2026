@@ -94,13 +94,19 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
   const warnings = lookalikeLines(payment, data);
   const wasPending = payment.status === 'pending';
 
+  /** The note's error, with the focus on the note: the buttons stay in view at the bottom, the note may be scrolled away. */
+  function showNoteError(text: string) {
+    setNoteError(text);
+    document.getElementById('note')?.focus();
+  }
+
   async function decide(status: 'verified' | 'rejected') {
     if (busy) return;
     setFormError(null);
     const sentNote = noteToSend(payment, status, note);
     const checked = validateReview({ status, note: sentNote });
     if (!checked.ok) {
-      if (checked.field === 'note') setNoteError(checked.error);
+      if (checked.field === 'note') showNoteError(checked.error);
       else setFormError(checked.error);
       return;
     }
@@ -115,7 +121,7 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
         void reload(); // the page shows the log-in card
         return;
       }
-      if (r.field === 'note') setNoteError(r.error);
+      if (r.field === 'note') showNoteError(r.error);
       else setFormError(r.error);
       if (r.status === 404) void reload();
       return;
@@ -145,6 +151,15 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
           </Notice>
         )}
 
+        {/* The school's totals first, and the receipt at most a third of a phone screen high, so that the totals and the
+            buttons show without scrolling on a phone and on a small laptop (lead decision E4, point 3). */}
+        {row && w && (
+          <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80">
+            {`${org}: total ${w.total} · verified ${money(row.statement.verified_cents)} · not verified yet ${
+              money(row.statement.pending_cents)} · ${w.leftLabel === 'Overpaid' ? 'overpaid' : 'left to pay'} ${w.left}`}
+          </p>
+        )}
+
         <div className="grid gap-5 md:grid-cols-2">
           <div className="min-w-0">
             {payment.receipt_type === 'application/pdf' ? (
@@ -153,7 +168,7 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
               <>
                 {/* Small print must be readable: the picture and the button open the full-size receipt in a new tab. */}
                 <a href={href} target="_blank" rel="noopener noreferrer" className="block cursor-zoom-in">
-                  <img src={href} alt="Receipt (opens full size in a new tab)" className="w-full max-h-[60vh] object-contain rounded-lg" />
+                  <img src={href} alt="Receipt (opens full size in a new tab)" className="w-full max-h-[35dvh] object-contain rounded-lg md:max-h-[60vh]" />
                 </a>
                 <a href={href} target="_blank" rel="noopener noreferrer" className={`${cls.btnSecondary} mt-2 inline-block`}>
                   Open the receipt in a new tab
@@ -179,13 +194,6 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
               <div className="col-span-2"><dt className={DT}>Note</dt><dd className={DD}>{payment.review_note ?? '—'}</dd></div>
             </dl>
 
-            {row && w && (
-              <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80">
-                {`${org}: total ${w.total} · verified ${money(row.statement.verified_cents)} · not verified yet ${
-                  money(row.statement.pending_cents)} · ${w.leftLabel === 'Overpaid' ? 'overpaid' : 'left to pay'} ${w.left}`}
-              </p>
-            )}
-
             {warnings.length > 0 && (
               <div className="space-y-1 text-sm text-amber-300">
                 {warnings.map((line) => <p key={line}>{line}</p>)}
@@ -206,18 +214,21 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
                 <span>Open the next payment after saving</span>
               </label>
             )}
+          </div>
+        </div>
 
-            {formError && <Notice tone="error">{formError}</Notice>}
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button type="button" disabled={busy !== null} onClick={() => void decide('verified')} className={cls.btnApprove}>
-                {busy === 'verified' ? 'Saving…' : 'Verify payment'}
-              </button>
-              <button type="button" disabled={busy !== null} onClick={() => void decide('rejected')} className={cls.btnDanger}>
-                {busy === 'rejected' ? 'Saving…' : 'Reject payment'}
-              </button>
-              <button type="button" onClick={onClose} className={`${cls.btnSecondary} ml-auto`}>Cancel</button>
-            </div>
+        {/* Stuck to the bottom edge of the dialog, which is what scrolls: the decision is always in reach. -bottom-6 and -mx-6
+            undo the dialog's padding, so that nothing shows below or beside the bar (lead decision E4, point 3). */}
+        <div className="sticky -bottom-6 z-10 -mx-6 space-y-2 border-t border-white/10 bg-[#0f1629] px-6 py-3">
+          {formError && <Notice tone="error">{formError}</Notice>}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={busy !== null} onClick={() => void decide('verified')} className={cls.btnApprove}>
+              {busy === 'verified' ? 'Saving…' : 'Verify payment'}
+            </button>
+            <button type="button" disabled={busy !== null} onClick={() => void decide('rejected')} className={cls.btnDanger}>
+              {busy === 'rejected' ? 'Saving…' : 'Reject payment'}
+            </button>
+            <button type="button" onClick={onClose} className={`${cls.btnSecondary} ml-auto`}>Cancel</button>
           </div>
         </div>
       </div>

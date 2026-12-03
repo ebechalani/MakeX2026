@@ -13,6 +13,7 @@ import ContactLine from '../ContactLine';
 import CopyButton from '../CopyButton';
 import { api } from '../request';
 import { Badge, Field, Notice, ReceiptLink, cls, describedBy } from '../ui';
+import { TableFrame } from '../TableFrame';
 import { prepareReceipt } from './prepare-receipt';
 
 type FieldName = 'method' | 'amount' | 'paid_on' | 'reference' | 'receipt';
@@ -26,7 +27,7 @@ const S = {
   attach: 'Attach the receipt (photo or PDF).',
   type: 'The receipt must be a JPEG, PNG or WebP photo, or a PDF.',
   size: 'The receipt must be 4 MB or smaller. Send a smaller photo or a screenshot.',
-  sent: 'Receipt sent. MakeX Lebanon will verify it and update your balance.',
+  sent: 'Receipt sent. MakeX Lebanon will check it. Once it is verified, it counts in Paid (verified).',
   noPrice: 'The prices are not set yet. The amount to pay will appear here when MakeX Lebanon sets them.',
   noDetails: 'MakeX Lebanon has not added payment details yet. Please contact them to pay.',
   rejectedHint: 'A rejected payment is not counted. Read the note, then send the receipt again with the right details.',
@@ -193,11 +194,12 @@ export default function PaymentsTab({ data, reload, notify }: {
         <section className={cls.card}>
           <h2 className={cls.h2}>Send a payment receipt</h2>
           <form noValidate onSubmit={(e) => void send(e)} className="mt-4 space-y-4">
+            <p className={cls.muted}>Fields marked * must be filled in.</p>
             {/* Disabled while the receipt is sent: the form empties afterwards, so an edit made meanwhile would be lost. */}
             <fieldset disabled={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="How did you pay? *" htmlFor="method" error={errors.method}>
-                  <select id="method" value={method} aria-invalid={errors.method !== undefined}
+                  <select id="method" value={method} aria-required="true" aria-invalid={errors.method !== undefined}
                     aria-describedby={describedBy('method', false, errors.method)}
                     onChange={(e) => { setMethod(e.target.value); edited('method'); }} className={cls.select}>
                     <option value="">Select…</option>
@@ -206,16 +208,18 @@ export default function PaymentsTab({ data, reload, notify }: {
                 </Field>
                 <Field label={`Amount (${currency}) *`} htmlFor="amount" error={errors.amount}>
                   <input id="amount" type="text" inputMode="decimal" placeholder="120.00" autoComplete="off" value={amount}
-                    aria-invalid={errors.amount !== undefined} aria-describedby={describedBy('amount', false, errors.amount)}
+                    aria-required="true" aria-invalid={errors.amount !== undefined} aria-describedby={describedBy('amount', false, errors.amount)}
                     onChange={(e) => { setAmount(e.target.value); edited('amount'); }} className={cls.input} />
                 </Field>
                 <Field label="Date paid *" htmlFor="paid_on" error={errors.paid_on}>
-                  <input id="paid_on" type="date" min="2026-01-01" max={today} value={paidOn} aria-invalid={errors.paid_on !== undefined}
+                  <input id="paid_on" type="date" min="2026-01-01" max={today} value={paidOn} aria-required="true"
+                    aria-invalid={errors.paid_on !== undefined}
                     aria-describedby={describedBy('paid_on', false, errors.paid_on)}
                     onChange={(e) => { setPaidOn(e.target.value); edited('paid_on'); }} className={cls.input} />
                 </Field>
                 <Field label="Reference" htmlFor="reference" hint="Optional. Transfer number, OMT or Whish reference." error={errors.reference}>
-                  <input id="reference" type="text" autoComplete="off" value={reference} aria-invalid={errors.reference !== undefined}
+                  <input id="reference" type="text" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                    value={reference} aria-invalid={errors.reference !== undefined}
                     aria-describedby={describedBy('reference', true, errors.reference)}
                     onChange={(e) => { setReference(e.target.value); edited('reference'); }} className={cls.input} />
                 </Field>
@@ -223,7 +227,7 @@ export default function PaymentsTab({ data, reload, notify }: {
               <Field label="Receipt *" htmlFor="receipt" error={errors.receipt}
                 hint={method === 'cash' ? 'For cash, upload a photo of the receipt MakeX Lebanon gave you.' : 'A photo or a PDF of the receipt (4 MB at most).'}>
                 <input key={fileKey} id="receipt" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
-                  aria-invalid={errors.receipt !== undefined} aria-describedby={describedBy('receipt', true, errors.receipt)}
+                  aria-required="true" aria-invalid={errors.receipt !== undefined} aria-describedby={describedBy('receipt', true, errors.receipt)}
                   onChange={(e) => { setFile(e.target.files?.[0] ?? null); edited('receipt'); }} className={cls.file} />
               </Field>
               {file && (
@@ -270,7 +274,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                 </li>
               ))}
             </ul>
-            <div className={`${cls.tableWrap} hidden sm:block`}>
+            <TableFrame label="Your payments" wideOnly>
               <table className={cls.table}>
                 <thead className={cls.thead}>
                   <tr>
@@ -300,7 +304,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           </>
         )}
         {anyRejected && <p className="text-sm text-white/60">{S.rejectedHint}</p>}

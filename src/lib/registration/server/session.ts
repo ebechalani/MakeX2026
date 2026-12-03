@@ -16,7 +16,7 @@ export const SESSIONS = {
   admin: { cookie: 'makex_reg_admin', path: '/api/registration/admin', maxAgeSeconds: 12 * 60 * 60 },
 } as const satisfies Record<SessionKind, { cookie: string; path: string; maxAgeSeconds: number }>;
 
-const ADMIN_NOT_SET_UP = 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters, without the word makex) in Vercel and redeploy.';
+const ADMIN_NOT_SET_UP = 'Organiser login is not set up. Set REGISTRATION_ADMIN_PASSWORD (at least 16 characters with at least 10 different ones, not only digits, without the word makex) in Vercel and redeploy.';
 
 const NOT_APPROVED: Record<Exclude<AccountStatus, 'approved'>, string> = {
   pending: 'Your account is waiting for approval.',

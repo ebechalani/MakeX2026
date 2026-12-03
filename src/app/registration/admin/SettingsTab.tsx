@@ -9,7 +9,7 @@ import type { Settings } from '@/lib/registration/types';
 import { validateAdminConfirm, validateSettings } from '@/lib/registration/validate';
 import PasswordInput from '../PasswordInput';
 import { api } from '../request';
-import { Field, Notice, cls } from '../ui';
+import { Field, Notice, cls, scrollBehavior } from '../ui';
 import type { AdminTabProps } from './page';
 
 type FieldName = 'contact_details' | 'registration_open' | 'closing_date' | 'reference_date' | 'currency'
@@ -112,7 +112,7 @@ export default function SettingsTab({ data, reload, notify, draft, onDraft }: Ad
     const saved = formOf(r.data.settings);
     onDraft(saved);
     notify({ text: 'Settings saved.' });
-    window.scrollTo({ top: 0, behavior: 'smooth' }); // the notice is under the tabs
+    window.scrollTo({ top: 0, behavior: scrollBehavior() }); // the notice is under the tabs (a jump with reduced motion)
     // Then the form follows the stored settings again, unless the organiser has started typing meanwhile.
     if (await reload()) onDraft((d) => (d === saved ? null : d));
   }
