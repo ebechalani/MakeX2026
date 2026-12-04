@@ -5,13 +5,11 @@ import { Notice, cls } from './ui';
 // The public landing of Registration 2027 (design 5.3.1): a server component without data. The organiser's page is
 // not linked here; the README gives its address.
 
-const STEPS: { title: string; text: string }[] = [
+// (step 3 is its title alone, at the organiser's request: the ways to pay are shown after login, in Fees & payments)
+const STEPS: { title: string; text?: string }[] = [
   { title: '1. Create your account', text: 'Fill in the form with your school or club details. MakeX Lebanon approves new accounts.' },
   { title: '2. Register your students', text: 'Add each student to a category that fits their age.' },
-  {
-    title: '3. Pay and send the receipt',
-    text: 'See the amount to pay, pay by bank transfer, OMT, Whish Money or cash, and send a photo of the receipt.',
-  },
+  { title: '3. Pay and send the receipt' },
 ];
 
 export default function RegistrationLanding() {
@@ -33,7 +31,7 @@ export default function RegistrationLanding() {
           {STEPS.map((s) => (
             <div key={s.title} className={cls.card}>
               <h2 className="font-semibold text-white">{s.title}</h2>
-              <p className="mt-2 text-sm text-white/60">{s.text}</p>
+              {s.text && <p className="mt-2 text-sm text-white/60">{s.text}</p>}
             </div>
           ))}
         </div>
