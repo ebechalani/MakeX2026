@@ -162,3 +162,49 @@ describe('memory store: simulator code constraints (simulator-signup.sql)', () =
     assert.equal(store.simUseRows().length, 0);
   });
 });
+
+describe('memory store: class codes (simulator-class-code.sql)', () => {
+  test('a student code that is a class code is refused like a clash of student codes (the guard trigger)', async () => {
+    const store = memoryStore({ simCode: () => 'TESTC2AS' });
+    const a = await store.accounts.insert(account('school1'), T0);
+    await store.classCodes.setIfEmpty(a.id, 'TESTC2AS');
+    const [cat] = await store.categories.list();
+    const err = await store.students.insert(a.id, { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05',
+      team_name: null, parent_phone: null }, T0).then(() => null, (e: unknown) => e);
+    assert.ok(err instanceof DuplicateError);
+    assert.match(err.message, /"reg_students_sim_code"/);
+    assert.equal(err.message.includes('TESTC2AS'), false);
+  });
+  test('a class code of the wrong form is refused (reg_accounts_sim_class_code_form)', async () => {
+    const store = memoryStore();
+    const a = await store.accounts.insert(account('school1'), T0);
+    for (const bad of ['abc', 'IL0O1234', 'TESTAB2', 'testab23']) {
+      await assert.rejects(store.classCodes.replace(a.id, bad), /reg_accounts_sim_class_code_form/, bad);
+    }
+    assert.equal(await store.classCodes.get(a.id), null);
+  });
+  test('classCodes: false is a database without the class code column: every call is NotSetUpError; class use rows are refused', async () => {
+    const store = memoryStore({ classCodes: false });
+    const a = await store.accounts.insert(account('school1'), T0);
+    await assert.rejects(store.classCodes.get(a.id), NotSetUpError);
+    await assert.rejects(store.classCodes.list(), NotSetUpError);
+    await assert.rejects(store.classCodes.setIfEmpty(a.id, 'TESTC2AS'), NotSetUpError);
+    await assert.rejects(store.classCodes.replace(a.id, 'TESTC2AS'), NotSetUpError);
+    await assert.rejects(store.classCodes.owner('TESTC2AS'), NotSetUpError);
+    await assert.rejects(store.simUse.record({ student_id: null, account_id: a.id, game: 'drone', used_on: '2026-12-10' }), /not-null/);
+    // the rest works as before
+    const [cat] = await store.categories.list();
+    const s = await store.students.insert(a.id, { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05',
+      team_name: null, parent_phone: null }, T0);
+    await store.simUse.record({ student_id: s.id, account_id: a.id, game: 'drone', used_on: '2026-12-10' });
+    assert.equal(store.simUseRows().length, 1);
+  });
+  test('class use rows that Postgres would refuse are refused', async () => {
+    const store = memoryStore();
+    const a = await store.accounts.insert(account('school1'), T0);
+    const row = { student_id: null, account_id: a.id, game: 'fire-rescue', used_on: '2026-12-10' };
+    await assert.rejects(store.simUse.record({ ...row, game: 'Fire Chief' }), /check constraint/);
+    await assert.rejects(store.simUse.record({ ...row, account_id: randomUUID() }), /foreign key/);
+    assert.equal(store.simUseRows().length, 0);
+  });
+});

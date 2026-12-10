@@ -48,6 +48,18 @@ export function simCodeMessage(code: string): string {
     + 'Open www.makexlebanon.com/simulator, choose your simulator, and type the code when it asks for it. Keep it for yourself.';
 }
 
+/** What "Copy" puts on the clipboard for the class code of a club: one message for a class. */
+export function classCodeMessage(code: string): string {
+  return `Your MakeX simulator class code: ${formatSimCode(code)}\n`
+    + 'Open www.makexlebanon.com/simulator, choose your simulator, and type the code when it asks for it. Please do not post this code in public.';
+}
+
+/**
+ * The simulator fee (class code per club): USD 20 per school or club in all cases, deducted from the registration fees
+ * when the club registers students, else the price of simulator access. One place for the second sentence.
+ */
+export const SIM_FEE_USE = 'If you register students, it is deducted from your registration fees; if not, it is the price of simulator access.';
+
 /** What "Copy all codes" puts on the clipboard: a heading, a warning, then one line per student in the order given. */
 export function simCodeList(orgName: string, rows: { first_name: string; last_name: string; category: string; sim_code: string }[]): string {
   return [`MakeX simulator codes – ${orgName}`, 'Give each student only their own line. Do not post this list in a group.',
@@ -183,13 +195,18 @@ export const WA = {
    * `lastDay`: the last day to pay the simulator fee (logic.ts simFeeLastDay). The simulator sentence is left out when
    * that day is past (`w.today` after it: a reminder of an old approval must not name a past day) and when `lastDay` is
    * null (the text after Reactivate: the club is told it is active again, not asked for the fee a second time).
+   * `classCode`: false while the database has no class codes (simulator-class-code.sql not run yet, AdminOverview
+   * class_codes null): the text then names the personal codes only, as the Students tab shows no class code (review P4).
    */
-  approved(a: Account, origin: string, w: WindowState, currency: string, lastDay: string | null): string {
+  approved(a: Account, origin: string, w: WindowState, currency: string, lastDay: string | null, classCode = true): string {
     const start = `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is approved. `
       + `You can now log in at ${origin}/registration/login with the username ${a.username}`;
+    const codes = classCode
+      ? ' Your school or club has a class code for the MakeX simulators, in the Students tab, and each student you add gets a personal code.'
+      : ' Each student you add gets a personal code for the MakeX simulators.';
     const simulators = lastDay !== null && lastDay >= w.today
-      ? ` Each student you add gets a code for the MakeX simulators. The simulator fee is ${formatMoney(SIM_FEE_CENTS, currency)} `
-        + `for your school or club, to pay by ${formatDayLong(lastDay)}; it is deducted from your registration fees.`
+      ? `${codes} The simulator fee is ${formatMoney(SIM_FEE_CENTS, currency)} for your school or club in all cases, to pay by `
+        + `${formatDayLong(lastDay)}. ${SIM_FEE_USE}`
       : '';
     return w.open
       ? `${start} and register your students.${simulators}`
@@ -199,9 +216,11 @@ export const WA = {
     return `Hello ${a.contact_name}, the sign-up of ${a.org_name} for MakeX Lebanon Registration 2027 was not accepted. `
       + 'Please contact us if you have any question.';
   },
-  suspended(a: Account): string {
+  /** `classCode`: as for approved; the class code is paused too (review P5). */
+  suspended(a: Account, classCode = true): string {
     return `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. `
-      + "Your students' simulator codes are paused until the account is active again. Please contact us.";
+      + `${classCode ? "Your class code and your students'" : "Your students'"} simulator codes are paused until the account is active again. `
+      + 'Please contact us.';
   },
   newPassword(a: Account, origin: string): string {
     return `Hello ${a.contact_name}, MakeX Lebanon set a new temporary password for the Registration 2027 account of `

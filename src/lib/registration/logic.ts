@@ -1,6 +1,7 @@
 // Dates, ages, categories and teams, duplicates, statements and search. Pure and browser-safe: imports types and format only.
 import { formatDate } from './format';
 import type { Account, Category, Payment, Settings, Statement, Student, WindowState } from './types';
+import { SIM_FEE_CENTS as FEE_CENTS } from './types';
 
 export const BEIRUT_TZ = 'Asia/Beirut';
 
@@ -328,9 +329,23 @@ export function searchMatches(query: string, texts: string[], phones: string[]):
   return digits.length >= 3 && phones.some((p) => phoneSearchDigits(p ?? '').includes(digits));
 }
 
-/** Lines per category (students × price), totals of priced categories only, payments by status, balance = due − verified. */
+/**
+ * The simulator fee the statement of an account counts (decision C1: USD 20 per school or club in all cases): approved
+ * and suspended accounts owe it; pending and rejected ones do not, nor the organiser's account whose fee is waived.
+ */
+export function simFeeCentsOf(a: Pick<Account, 'status' | 'sim_fee_waived'>): number {
+  return !a.sim_fee_waived && (a.status === 'approved' || a.status === 'suspended') ? FEE_CENTS : 0;
+}
+
+/**
+ * Lines per category (students × price), totals of priced categories only, payments by status, balance = due − verified.
+ * `simFeeCents` (simFeeCentsOf, 0 for the organiser's totals) is the least the account pays (decision C1): the USD 20 is
+ * deducted from the registration fees, and without registrations it is the price of simulator access. When the priced fees
+ * are under it, `access_cents` is the rest, and the total is the fee. Registrations that all wait for a price keep a total
+ * "to be announced" (due 0), as before.
+ */
 export function computeStatement(students: Pick<Student, 'category_id'>[], categories: Category[],
-  payments: Pick<Payment, 'amount_cents' | 'status'>[]): Statement {
+  payments: Pick<Payment, 'amount_cents' | 'status'>[], simFeeCents = 0): Statement {
   const counts = new Map<string, number>();
   for (const s of students) counts.set(s.category_id, (counts.get(s.category_id) ?? 0) + 1);
   const lines = sortCategories(categories).filter((c) => (counts.get(c.id) ?? 0) > 0).map((c) => {
@@ -349,9 +364,18 @@ export function computeStatement(students: Pick<Student, 'category_id'>[], categ
     else if (p.status === 'pending') pending += p.amount_cents;
     else if (p.status === 'rejected') rejected += p.amount_cents;
   }
-  return { lines, students: registrations, due_cents: due, unpriced_students: unpricedStudents,
+  const access = due === 0 && unpricedStudents > 0 ? 0 : Math.max(simFeeCents - due, 0);
+  return { lines, students: registrations, due_cents: due + access, access_cents: access, unpriced_students: unpricedStudents,
     unpriced_categories: unpricedCategories, verified_cents: verified, pending_cents: pending, rejected_cents: rejected,
-    balance_cents: due - verified };
+    balance_cents: due + access - verified };
+}
+
+/**
+ * The organiser's totals (computeStatement of every registration and payment) with the schools' simulator fees that their
+ * priced fees do not cover: the sum of their access_cents (decision C1), so that Total due is the schools' totals added up.
+ */
+export function withAccess(s: Statement, access: number): Statement {
+  return { ...s, due_cents: s.due_cents + access, access_cents: s.access_cents + access, balance_cents: s.balance_cents + access };
 }
 
 /** Closed by the switch, or after the closing date (inclusive, Beirut day; ISO strings compare as dates). */

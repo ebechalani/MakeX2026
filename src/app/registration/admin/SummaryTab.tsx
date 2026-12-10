@@ -4,7 +4,7 @@
 // school or club. Read only.
 import { formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { countStudents } from '@/lib/registration/logic';
-import type { Account, AdminOverview } from '@/lib/registration/types';
+import { SIM_FEE_CENTS, type Account, type AdminOverview } from '@/lib/registration/types';
 import { Badge, Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 
@@ -100,6 +100,16 @@ export default function SummaryTab({ data }: { data: AdminOverview }) {
                   <td className={cls.tdNum}>{r.amount_cents === null ? '—' : money(r.amount_cents)}</td>
                 </tr>
               ))}
+              {/* Decision C1: a school or club pays at least the simulator fee; what its priced fees do not cover (review P1). */}
+              {totals.access_cents > 0 && (
+                <tr className={cls.tr}>
+                  <td className={TD_LABEL}>{`Rest of the simulator fee (${money(SIM_FEE_CENTS)} at least per school or club)`}</td>
+                  <td className={cls.tdNum} />
+                  <td className={cls.tdNum} />
+                  <td className={cls.tdNum} />
+                  <td className={cls.tdNum}>{money(totals.access_cents)}</td>
+                </tr>
+              )}
             </tbody>
             <tfoot className="border-t border-white/10 bg-white/5">
               <tr>

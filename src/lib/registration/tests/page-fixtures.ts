@@ -3,7 +3,7 @@
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import { categoryLabel, computeStatement, registrationWindow } from '@/lib/registration/logic';
+import { categoryLabel, computeStatement, registrationWindow, simFeeCentsOf, withAccess } from '@/lib/registration/logic';
 import { DEFAULT_SETTINGS, SEED_CATEGORIES } from '@/lib/registration/seed';
 import type { Account, AdminOverview, Category, Payment, SchoolDashboard, Settings, Student } from '@/lib/registration/types';
 
@@ -58,24 +58,28 @@ export function payment(n: number, accountN: number, over: Partial<Payment> = {}
 
 /** What GET /api/registration/school answers for an approved school (statement as the server computes it). */
 export function schoolDashboard(opts: {
-  cats?: Category[]; students?: Student[]; payments?: Payment[]; open?: boolean; account?: Account;
+  cats?: Category[]; students?: Student[]; payments?: Payment[]; open?: boolean; account?: Account; classCode?: string | null;
 } = {}): SchoolDashboard {
   const cats = opts.cats ?? categories();
   const students = opts.students ?? [];
   const payments = opts.payments ?? [];
+  const acc = opts.account ?? account(1);
   return {
-    account: opts.account ?? account(1), window: registrationWindow({ registration_open: opts.open ?? true, closing_date: null }, TODAY),
-    settings: SETTINGS, categories: cats, students, payments, statement: computeStatement(students, cats, payments),
+    account: acc, window: registrationWindow({ registration_open: opts.open ?? true, closing_date: null }, TODAY),
+    settings: SETTINGS, categories: cats, students, payments, statement: computeStatement(students, cats, payments, simFeeCentsOf(acc)),
+    class_code: opts.classCode ?? null,
   };
 }
 
 /** What GET /api/registration/admin/overview answers (the rules of server/views.ts). */
-export function adminOverview(accounts: Account[], students: Student[], payments: Payment[], cats: Category[] = categories()): AdminOverview {
+export function adminOverview(accounts: Account[], students: Student[], payments: Payment[], cats: Category[] = categories(),
+  classCodes: Record<string, string> | null = null): AdminOverview {
   const schools = accounts
     .filter((a) => a.status === 'approved' || students.some((s) => s.account_id === a.id) || payments.some((p) => p.account_id === a.id))
     .map((a) => ({
       account: a,
-      statement: computeStatement(students.filter((s) => s.account_id === a.id), cats, payments.filter((p) => p.account_id === a.id)),
+      statement: computeStatement(students.filter((s) => s.account_id === a.id), cats, payments.filter((p) => p.account_id === a.id),
+        simFeeCentsOf(a)),
     }));
   const byCategory = cats.map((c) => {
     const inCategory = students.filter((s) => s.category_id === c.id);
@@ -87,10 +91,11 @@ export function adminOverview(accounts: Account[], students: Student[], payments
   return {
     settings: SETTINGS, window: registrationWindow(SETTINGS, TODAY), categories: cats, accounts, students, payments, schools, byCategory,
     totals: {
-      ...computeStatement(students, cats, payments),
+      ...withAccess(computeStatement(students, cats, payments), schools.reduce((t, r) => t + r.statement.access_cents, 0)),
       approved_accounts: accounts.filter((a) => a.status === 'approved').length,
       pending_accounts: accounts.filter((a) => a.status === 'pending').length,
     },
+    class_codes: classCodes,
   };
 }
 

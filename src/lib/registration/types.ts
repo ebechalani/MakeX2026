@@ -56,6 +56,7 @@ export type SettingsPatch = Omit<Settings, 'updated_at'>;
 export interface FeeLine { category_id: string; label: string; students: number; price_cents: number | null; amount_cents: number | null }
 export interface Statement {
   lines: FeeLine[]; students: number; due_cents: number; unpriced_students: number; unpriced_categories: number;
+  access_cents: number;  // in due_cents: the rest of the simulator fee when the priced fees are under it (logic.ts computeStatement)
   verified_cents: number; pending_cents: number; rejected_cents: number; balance_cents: number; // balance = due − verified; < 0 means overpaid
 }
 export interface WindowState { open: boolean; reason: 'open' | 'closed' | 'past_closing_date'; closing_date: string | null; today: string }
@@ -66,6 +67,7 @@ export interface SchoolDashboard {
   categories: Category[];                                            // for every status
   students: Student[]; payments: Payment[];                          // [] unless approved
   statement: Statement | null;                                       // null unless approved
+  class_code: string | null;                                         // the class code; null unless approved (or before simulator-class-code.sql)
 }
 export interface AdminSchoolRow { account: Account; statement: Statement }
 export interface AdminCategoryRow { category: Category; label: string; students: number; schools: number; amount_cents: number | null }
@@ -73,6 +75,7 @@ export interface AdminOverview {
   settings: Settings; window: WindowState; categories: Category[]; accounts: Account[]; students: Student[]; payments: Payment[];
   schools: AdminSchoolRow[]; byCategory: AdminCategoryRow[];
   totals: Statement & { approved_accounts: number; pending_accounts: number };
+  class_codes: Record<string, string> | null;                        // account id → class code; null before simulator-class-code.sql
 }
 export interface PublicInfo { contact_details: string }
 

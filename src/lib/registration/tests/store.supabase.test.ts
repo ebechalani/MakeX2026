@@ -416,3 +416,74 @@ describe('supabase store: error mapping', () => {
     assert.equal(await store.accounts.setPasswordHash(ACC, 'scrypt$x', NOW), false);
   });
 });
+
+describe('supabase store: class codes (simulator-class-code.sql)', () => {
+  test('the class code is never selected with the account columns (a database without the column keeps working)', async () => {
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_accounts' ? json([accountJson()]) : undefined));
+    await store.accounts.list();
+    await store.accounts.byId(ACC);
+    assert.ok(calls.every((c) => !(c.params.get('select') ?? '').includes('sim_class_code')));
+  });
+  test('get, list, setIfEmpty, replace and owner: the requests', async () => {
+    let answer: unknown = [{ id: ACC, sim_class_code: 'TESTC2AS' }];
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_accounts' ? json(answer) : undefined));
+    assert.equal(await store.classCodes.get(ACC), 'TESTC2AS');
+    assert.deepEqual(await store.classCodes.list(), [{ account_id: ACC, code: 'TESTC2AS' }]);
+    assert.equal(await store.classCodes.setIfEmpty(ACC, 'TESTC2AS'), 'TESTC2AS');
+    assert.equal(await store.classCodes.replace(ACC, 'TESTC2AS'), 'TESTC2AS');
+    answer = [{ id: ACC, status: 'approved', status_changed_at: null, created_at: '2026-12-01T10:00:00+00:00', sim_fee_stop_on: null,
+      sim_fee_waived: false, sim_consent_at: null, org_name: 'Leak' }];
+    assert.deepEqual(await store.classCodes.owner('TESTC2AS'), { account_id: ACC, account: { status: 'approved', status_changed_at: null,
+      created_at: '2026-12-01T10:00:00+00:00', sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null } });
+    const lines = calls.map((c) => `${c.method} ${c.path}${c.query}`);
+    assert.deepEqual(lines, [
+      `GET /rest/v1/reg_accounts?select=sim_class_code&id=eq.${ACC}`,
+      'GET /rest/v1/reg_accounts?select=id,sim_class_code&sim_class_code=not.is.null&order=id.asc&offset=0&limit=1000',
+      `PATCH /rest/v1/reg_accounts?id=eq.${ACC}&sim_class_code=is.null&select=sim_class_code`,
+      `PATCH /rest/v1/reg_accounts?id=eq.${ACC}&select=sim_class_code`,
+      'GET /rest/v1/reg_accounts?select=id,status,status_changed_at,created_at,sim_fee_stop_on,sim_fee_waived,sim_consent_at'
+        + '&sim_class_code=eq.TESTC2AS',
+    ]);
+    assert.deepEqual(calls[2].body, { sim_class_code: 'TESTC2AS' });
+    assert.deepEqual(calls[3].body, { sim_class_code: 'TESTC2AS' });
+    for (const bad of ['', 'testc2as', 'TESTC2A', "' or 1=1"]) assert.equal(await store.classCodes.owner(bad), null, bad);
+    assert.equal(await store.classCodes.get('abc'), null);
+    assert.equal(await store.classCodes.replace('abc', 'TESTC2AS'), null);
+    assert.equal(calls.length, 5, 'nothing sent for a malformed code or id');
+  });
+  test('setIfEmpty with a code already there reads it back', async () => {
+    const { store, calls } = fake((c) => {
+      if (c.path !== '/rest/v1/reg_accounts') return undefined;
+      return c.method === 'PATCH' ? json([]) : json([{ sim_class_code: 'TESTC9AS' }]);
+    });
+    assert.equal(await store.classCodes.setIfEmpty(ACC, 'TESTC2AS'), 'TESTC9AS');
+    assert.deepEqual(calls.map((c) => c.method), ['PATCH', 'GET']);
+  });
+  test('a missing column (42703 on a read, PGRST204 on a write) → NotSetUpError; a clash → DuplicateError', async () => {
+    const { store } = fake((c) => (c.method === 'GET'
+      ? json({ code: '42703', message: 'column reg_accounts.sim_class_code does not exist', details: null, hint: null }, 400)
+      : json({ code: 'PGRST204', message: "Could not find the 'sim_class_code' column", details: null, hint: null }, 400)));
+    await assert.rejects(store.classCodes.get(ACC), NotSetUpError);
+    await assert.rejects(store.classCodes.list(), NotSetUpError);
+    await assert.rejects(store.classCodes.owner('TESTC2AS'), NotSetUpError);
+    await assert.rejects(store.classCodes.setIfEmpty(ACC, 'TESTC2AS'), NotSetUpError);
+    await assert.rejects(store.classCodes.replace(ACC, 'TESTC2AS'), NotSetUpError);
+    const { store: s2 } = fake(() => json({ code: '23505', message: 'duplicate key value violates unique constraint "reg_accounts_sim_class_code"',
+      details: 'This code is the code of a student.', hint: null }, 409));
+    const err = await s2.classCodes.replace(ACC, 'TESTC2AS').catch((e: unknown) => e);
+    assert.ok(err instanceof DuplicateError);
+    assert.match(err.message, /reg_accounts_sim_class_code/);
+  });
+  test('class use: an upsert with no student that ignores a row already there (no ERROR in the database log); another error throws', async () => {
+    const { store, calls } = fake();
+    await store.simUse.record({ student_id: null, account_id: ACC, game: 'fire-chief', used_on: '2026-12-10', extra: 1 } as never);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'POST');
+    // The full unique index reg_sim_use_once_a_day (NULLS NOT DISTINCT) is the arbiter: ON CONFLICT DO NOTHING, as for a student row.
+    assert.equal(calls[0].params.get('on_conflict'), 'student_id,account_id,game,used_on');
+    assert.match(calls[0].headers.get('prefer') ?? '', /resolution=ignore-duplicates/);
+    assert.deepEqual(calls[0].body, { student_id: null, account_id: ACC, game: 'fire-chief', used_on: '2026-12-10' });
+    const { store: s2 } = fake((c) => (c.path === '/rest/v1/reg_sim_use' ? json({ code: '23503', message: 'fk' }, 409) : undefined));
+    await assert.rejects(s2.simUse.record({ student_id: null, account_id: ACC, game: 'fire-chief', used_on: '2026-12-10' }));
+  });
+});

@@ -7,7 +7,7 @@ import {
 import type { Account, Payment, Statement, WindowState } from '@/lib/registration/types';
 
 function st(p: Partial<Statement>): Statement {
-  return { lines: [], students: 0, due_cents: 0, unpriced_students: 0, unpriced_categories: 0, verified_cents: 0, pending_cents: 0,
+  return { lines: [], students: 0, due_cents: 0, access_cents: 0, unpriced_students: 0, unpriced_categories: 0, verified_cents: 0, pending_cents: 0,
     rejected_cents: 0, balance_cents: 0, ...p };
 }
 const ACCOUNT: Account = { id: '00000000-0000-4000-8000-000000000001', username: 'demo-school', org_name: 'Demo School',
@@ -124,19 +124,21 @@ describe('WhatsApp', () => {
     assert.equal(whatsappLink('03123456', 'Hello a&b=c? #1'), 'https://wa.me/9613123456?text=Hello%20a%26b%3Dc%3F%20%231');
   });
   test('approved (open and closed window), rejected, suspended', () => {
-    const fee = 'Each student you add gets a code for the MakeX simulators. The simulator fee is USD 20.00 for your school or club, '
-      + 'to pay by Friday 18 December 2026; it is deducted from your registration fees.';
+    // Class code per club: USD 20 in all cases, deducted when the club registers students, else the price of simulator access.
+    const fee = 'Your school or club has a class code for the MakeX simulators, in the Students tab, and each student you add gets a '
+      + 'personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Friday 18 December 2026. If you '
+      + 'register students, it is deducted from your registration fees; if not, it is the price of simulator access.';
     assert.equal(WA.approved(ACCOUNT, ORIGIN, OPEN, 'USD', '2026-12-18'), 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is '
       + 'approved. You can now log in at https://make-x2026.vercel.app/registration/login with the username demo-school and register '
       + `your students. ${fee}`);
     const closed = WA.approved(ACCOUNT, ORIGIN, { ...OPEN, open: false, reason: 'closed' }, 'USD', '2026-12-18');
     assert.ok(closed.endsWith(`with the username demo-school. ${fee} Registration of students is closed; please contact us.`), closed);
     assert.ok(WA.approved(ACCOUNT, ORIGIN, OPEN, 'LBP', '2026-12-25').includes('The simulator fee is LBP 20.00 for your school or '
-      + 'club, to pay by Friday 25 December 2026;'));
+      + 'club in all cases, to pay by Friday 25 December 2026.'));
     assert.equal(WA.rejected(ACCOUNT), 'Hello Sam Coach, the sign-up of Demo School for MakeX Lebanon Registration 2027 was not '
       + 'accepted. Please contact us if you have any question.');
     assert.equal(WA.suspended(ACCOUNT), 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is suspended. '
-      + "Your students' simulator codes are paused until the account is active again. Please contact us.");
+      + "Your class code and your students' simulator codes are paused until the account is active again. Please contact us.");
   });
   test('approved: no simulator fee sentence when its last day is past, or on Reactivate (lastDay null)', () => {
     const plain = 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is approved. You can now log in at '
@@ -147,7 +149,7 @@ describe('WhatsApp', () => {
       `${plain}. Registration of students is closed; please contact us.`);
     assert.equal(WA.approved(ACCOUNT, ORIGIN, OPEN, 'USD', null), `${plain} and register your students.`);
     // the last day itself still gets the sentence
-    assert.ok(WA.approved(ACCOUNT, ORIGIN, { ...OPEN, today: '2026-12-18' }, 'USD', '2026-12-18').includes('to pay by Friday 18 December 2026;'));
+    assert.ok(WA.approved(ACCOUNT, ORIGIN, { ...OPEN, today: '2026-12-18' }, 'USD', '2026-12-18').includes('to pay by Friday 18 December 2026.'));
   });
   test('newPassword never contains a password', () => {
     const text = WA.newPassword(ACCOUNT, ORIGIN);

@@ -3,7 +3,7 @@
 // What a school that is not approved sees after log-in (D5): waiting, not accepted or suspended (design 5.3.4).
 // "Check again" always answers: the server's error, or the time of a check that found no change.
 import { useState, type ReactNode } from 'react';
-import { formatDateTime, formatMoney, formatPhone } from '@/lib/registration/format';
+import { SIM_FEE_USE, formatDateTime, formatMoney, formatPhone } from '@/lib/registration/format';
 import { SIM_FEE_CENTS, type AccountStatus, type SchoolDashboard } from '@/lib/registration/types';
 import { CategoryGuide, Notice, cls } from '../ui';
 
@@ -40,7 +40,7 @@ export default function StatusScreen({ data, onReload, onLogout, loadError, logo
         <p className="whitespace-pre-line">{`If this number is wrong, contact MakeX Lebanon${contactEnd}`}</p>
         <p className="whitespace-pre-line">
           <strong className="text-white">Simulators.</strong>
-          {` After approval, each student you add gets a personal code for the MakeX simulators. The simulator fee is ${formatMoney(SIM_FEE_CENTS, settings.currency)} per school or club, to pay within 7 days of approval; it is deducted from your registration fees. `}
+          {` After approval, your school or club gets a class code for its students, and each student you register for the competition gets a personal code. The simulator fee is ${formatMoney(SIM_FEE_CENTS, settings.currency)} per school or club in all cases, to pay within 7 days of approval. ${SIM_FEE_USE} `}
           <strong className="text-white">Class soon?</strong>
           {` Send us a message with your school or club name and we approve you quickly${contactEnd}`}
         </p>

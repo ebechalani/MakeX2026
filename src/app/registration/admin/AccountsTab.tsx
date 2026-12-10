@@ -1,9 +1,11 @@
 'use client';
 
 // The organiser's accounts (design 5.4, Accounts): search, a status filter, approve / reject / suspend / reactivate,
-// and the password reset, which asks for the organiser password and then shows the new password once.
+// and the password reset, which asks for the organiser password and then shows the new password once. Class code per club:
+// under the name of an approved or suspended club, its class code with Copy and "New class code" (none at all while the
+// database has no class codes: data.class_codes is null).
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { WA, formatDateTime, formatPhone } from '@/lib/registration/format';
+import { WA, classCodeMessage, formatDateTime, formatPhone, formatSimCode } from '@/lib/registration/format';
 import { phoneSearchDigits, searchMatches, simFeeLastDay } from '@/lib/registration/logic';
 import { ORG_TYPE_LABELS } from '@/lib/registration/types';
 import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
@@ -70,17 +72,24 @@ function EmailText({ email }: { email: string }) {
   return <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
 }
 
-/** The question before Suspend: what the club loses until it is reactivated, its students' simulator codes included. */
-export function suspendConfirm(org: string): string {
+/**
+ * The question before Suspend: what the club loses until it is reactivated, its class code and its students' simulator
+ * codes included. `classCode`: false while the database has no class codes (review P5).
+ */
+export function suspendConfirm(org: string, classCode = true): string {
   return `Suspend ${org}? They will not be able to see or change their students or send payment receipts until you reactivate `
-    + "the account. Their students' simulator codes stop too.";
+    + `the account. ${classCode ? "Their class code and their students'" : "Their students'"} simulator codes stop too.`;
 }
 
-/** `reactivated`: the text right after Reactivate, which does not ask for the simulator fee again (see WA.approved). */
-function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window'], currency: string, reactivated = false): string | null {
-  if (a.status === 'approved') return WA.approved(a, origin, w, currency, reactivated ? null : simFeeLastDay(a, w.today));
+/**
+ * `reactivated`: the text right after Reactivate, which does not ask for the simulator fee again (see WA.approved).
+ * `classCode`: whether the database has class codes (data.class_codes !== null), so that no text promises one (review P4).
+ */
+function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window'], currency: string, classCode: boolean,
+  reactivated = false): string | null {
+  if (a.status === 'approved') return WA.approved(a, origin, w, currency, reactivated ? null : simFeeLastDay(a, w.today), classCode);
   if (a.status === 'rejected') return WA.rejected(a);
-  if (a.status === 'suspended') return WA.suspended(a);
+  if (a.status === 'suspended') return WA.suspended(a, classCode);
   return null;
 }
 
@@ -200,7 +209,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
   async function act(a: Account, action: Action) {
     if (action === 'reject'
       && !window.confirm(`Reject the sign-up of ${a.org_name}? They will not be able to register students.`)) return;
-    if (action === 'suspend' && !window.confirm(suspendConfirm(a.org_name))) return;
+    if (action === 'suspend' && !window.confirm(suspendConfirm(a.org_name, data.class_codes !== null))) return;
     setError(null);
     notify(null);
     setBusyId(a.id);
@@ -221,8 +230,29 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
     notify({
       text: DONE_TEXT[action](updated.org_name),
       phone: updated.phone,
-      whatsapp: statusMessage(updated, origin, data.window, data.settings.currency, action === 'reactivate') ?? undefined,
+      whatsapp: statusMessage(updated, origin, data.window, data.settings.currency, data.class_codes !== null, action === 'reactivate')
+        ?? undefined,
     });
+    void reload();
+  }
+
+  async function newClassCode(a: Account) {
+    if (!window.confirm(`Make a new class code for ${a.org_name}? The old code stops working at once.`)) return;
+    setError(null);
+    notify(null);
+    setBusyId(a.id);
+    const r = await api<{ class_code: string }>(`/api/registration/admin/accounts/${a.id}/class-code`, { method: 'POST', json: {} });
+    setBusyId(null);
+    if (!r.ok) {
+      if (r.status === 401) {
+        void reload();
+        return;
+      }
+      setError(r.error);
+      if (r.status === 400 || r.status === 404) void reload();
+      return;
+    }
+    notify({ text: `New class code for ${a.org_name}: ${formatSimCode(r.data.class_code)}. The old code no longer works.` });
     void reload();
   }
 
@@ -268,7 +298,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
             <tbody className={cls.tbody}>
               {rows.map((a) => {
                 const busy = busyId === a.id;
-                const message = statusMessage(a, origin, data.window, data.settings.currency);
+                const message = statusMessage(a, origin, data.window, data.settings.currency, data.class_codes !== null);
                 const warnings = a.status === 'pending' ? sameContact(a, data.accounts) : [];
                 return (
                   <tr key={a.id} className={cls.tr}>
@@ -276,6 +306,23 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
                       <div className="font-semibold break-words">{a.org_name}</div>
                       <div className="text-xs text-white/60">{ORG_TYPE_LABELS[a.org_type]}</div>
                       {warnings.map((w) => <div key={w} className="mt-1 text-xs text-amber-300">{w}</div>)}
+                      {data.class_codes !== null && (a.status === 'approved' || a.status === 'suspended') && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/70">
+                          <span>
+                            {'Class code: '}
+                            {data.class_codes[a.id]
+                              ? <span className="font-mono text-white">{formatSimCode(data.class_codes[a.id])}</span>
+                              : 'not made yet'}
+                          </span>
+                          {data.class_codes[a.id] && (
+                            <CopyButton text={classCodeMessage(data.class_codes[a.id])} ariaLabel={`Copy the class code of ${a.org_name}`} />
+                          )}
+                          <button type="button" disabled={busy} onClick={() => void newClassCode(a)} className={cls.btnRow}
+                            aria-label={`New class code for ${a.org_name}`}>
+                            New class code
+                          </button>
+                        </div>
+                      )}
                       <div className="mt-1 space-y-0.5 text-sm wrap-anywhere sm:hidden">
                         <div className="text-white/80 wrap-anywhere">{a.contact_name}</div>
                         <a href={`tel:${a.phone}`} className={LINK_PHONE}>{formatPhone(a.phone)}</a>

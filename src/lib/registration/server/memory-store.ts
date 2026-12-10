@@ -14,8 +14,16 @@ export type MemoryStore = Store & {
   openDemoReceipt(token: string, now: Date): { bytes: Buffer; type: ReceiptType } | null;
 };
 
+/**
+ * seed (default true): the ten Season 2027 categories without prices, and the default settings.
+ * simCode (tests only): replaces the column default of reg_students.sim_code, to make a code clash happen on purpose.
+ * classCodes (default true): false is a database where supabase/simulator-class-code.sql was not run (no class code
+ * column: every classCodes call is NotSetUpError, and a use row without a student is refused as by NOT NULL).
+ */
+export interface MemoryStoreOptions { seed?: boolean; simCode?: () => string; classCodes?: boolean }
+
 // Stored rows: the table columns the store keeps (dates as ISO strings).
-type AccountRow = AccountRecord & { updated_at: string };
+type AccountRow = AccountRecord & { updated_at: string; sim_class_code: string | null };
 type SessionStored = { token_hash: string; kind: 'school' | 'admin'; account_id: string | null; expires_at: string; created_at: string };
 type AttemptRow = { id: string; scope: AttemptScope; key_hash: string; created_at: string };
 type CategoryRow = Category & { created_at: string; updated_at: string };
@@ -82,12 +90,8 @@ function accountFilter(filter: { accountId: string } | undefined): string | null
   return id;
 }
 
-/**
- * The same Store in memory, for tests and REGISTRATION_DEMO_STORE=memory (lost when the process ends).
- * seed (default true): the ten Season 2027 categories without prices, and the default settings.
- * simCode (tests only): replaces the column default of reg_students.sim_code, to make a code clash happen on purpose.
- */
-export function memoryStore(options: { seed?: boolean; simCode?: () => string } = {}): MemoryStore {
+/** The same Store in memory, for tests and REGISTRATION_DEMO_STORE=memory (lost when the process ends); options above. */
+export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
   const accounts = new Map<string, AccountRow>();
   const sessions = new Map<string, SessionStored>();
   const attempts = new Map<string, AttemptRow>();
@@ -96,7 +100,8 @@ export function memoryStore(options: { seed?: boolean; simCode?: () => string } 
   const payments = new Map<string, PaymentRecord>();
   const files = new Map<string, { bytes: Buffer; type: ReceiptType }>();
   const links = new Map<string, { path: string; expires: number }>();
-  const simUse = new Map<string, SimUseRow>();                       // key: student, game, day (the primary key)
+  const simUse = new Map<string, SimUseRow>();                       // key: student (or class and account), game, day
+  const classCodesOn = options.classCodes !== false;
   let settings: Settings | null = null;
 
   /** The column default of reg_students.sim_code: 8 characters of the 31, from the strong generator. */
@@ -144,6 +149,23 @@ export function memoryStore(options: { seed?: boolean; simCode?: () => string } 
       if (other.id !== r.id && sameRegistration(other, r)) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_students_once_per_category"`);
       if (other.id !== r.id && other.sim_code === r.sim_code) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_students_sim_code"`);
     }
+    // The guard of simulator-class-code.sql: a class code is never a student code (same answer as the index).
+    for (const a of accounts.values()) {
+      if (a.sim_class_code === r.sim_code) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_students_sim_code"`);
+    }
+  }
+
+  /** reg_accounts.sim_class_code: its form check, its unique index and the guard against student codes. */
+  function setClassCode(r: AccountRow, code: string): void {
+    const what = 'class code';
+    constraint(typeof code === 'string' && SIM_CODE_RE.test(code), what, 'reg_accounts_sim_class_code_form');
+    const clash = () => new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_accounts_sim_class_code"`);
+    for (const a of accounts.values()) if (a.id !== r.id && a.sim_class_code === code) throw clash();
+    for (const st of students.values()) if (st.sim_code === code) throw clash();
+    r.sim_class_code = code;
+  }
+  function classCodesReady(): void {
+    if (!classCodesOn) throw new NotSetUpError('class code: column reg_accounts.sim_class_code does not exist');
   }
 
   function checkPaymentReview(r: PaymentRecord, what: string): void {
@@ -178,7 +200,7 @@ export function memoryStore(options: { seed?: boolean; simCode?: () => string } 
           id, username: row.username, password_hash: row.password_hash, org_name: row.org_name, org_type: row.org_type,
           contact_name: row.contact_name, phone: row.phone, email: row.email, consent_at: row.consent_at, status: 'pending',
           status_changed_at: null, created_at: at, updated_at: at,
-          sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: row.consent_at,
+          sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: row.consent_at, sim_class_code: null,
         };
         accounts.set(id, rec);
         return publicAccount(rec);
@@ -403,12 +425,51 @@ export function memoryStore(options: { seed?: boolean; simCode?: () => string } 
     simUse: {
       async record(row) {
         const what = 'simulator use insert';
-        foreignKey(students.has(row.student_id), what, 'reg_sim_use_student_id_fkey');
+        const studentId = row.student_id ?? null;
+        if (studentId === null && !classCodesOn) throw new Error(`${what}: null value in column "student_id" violates not-null constraint`);
+        foreignKey(studentId === null || students.has(studentId), what, 'reg_sim_use_student_id_fkey');
         foreignKey(accounts.has(row.account_id), what, 'reg_sim_use_account_id_fkey');
         constraint(typeof row.game === 'string' && SIM_GAME_RE.test(row.game), what, 'reg_sim_use_game_check');
         constraint(isDate(row.used_on) && row.used_on >= '2026-12-01', what, 'reg_sim_use_used_on_check');
-        const key = `${row.student_id}|${row.game}|${row.used_on}`;
-        if (!simUse.has(key)) simUse.set(key, { student_id: row.student_id, account_id: row.account_id, game: row.game, used_on: row.used_on });
+        // reg_sim_use_student_day, and reg_sim_use_once_a_day (NULLS NOT DISTINCT) for the rows of a class code
+        const key = studentId === null ? `class|${row.account_id}|${row.game}|${row.used_on}` : `${studentId}|${row.game}|${row.used_on}`;
+        if (!simUse.has(key)) simUse.set(key, { student_id: studentId, account_id: row.account_id, game: row.game, used_on: row.used_on });
+      },
+    },
+
+    classCodes: {
+      async list() {
+        classCodesReady();
+        return [...accounts.values()].filter((a) => a.sim_class_code !== null).sort((a, b) => byText(a.id, b.id))
+          .map((a) => ({ account_id: a.id, code: a.sim_class_code as string }));
+      },
+      async get(accountId) {
+        classCodesReady();
+        return accounts.get(accountId)?.sim_class_code ?? null;
+      },
+      async setIfEmpty(accountId, code) {
+        classCodesReady();
+        const r = accounts.get(accountId);
+        if (!r) return null;
+        if (r.sim_class_code === null) setClassCode(r, code);
+        return r.sim_class_code;
+      },
+      async replace(accountId, code) {
+        classCodesReady();
+        const r = accounts.get(accountId);
+        if (!r) return null;
+        setClassCode(r, code);
+        return r.sim_class_code;
+      },
+      async owner(code) {
+        classCodesReady();
+        if (typeof code !== 'string' || !SIM_CODE_RE.test(code)) return null;
+        for (const a of accounts.values()) {
+          if (a.sim_class_code !== code) continue;
+          return { account_id: a.id, account: { status: a.status, status_changed_at: a.status_changed_at, created_at: a.created_at,
+            sim_fee_stop_on: a.sim_fee_stop_on, sim_fee_waived: a.sim_fee_waived, sim_consent_at: a.sim_consent_at } };
+        }
+        return null;
       },
     },
 

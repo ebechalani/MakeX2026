@@ -42,8 +42,11 @@ BEGIN
        WHERE table_schema = 'public' AND table_name = 'reg_sim_use') <> 'student_id,account_id,game,used_on' THEN
     RAISE EXCEPTION 'FAIL: reg_sim_use columns are not exactly student_id, account_id, game, used_on';
   END IF;
+  -- simulator-class-code.sql turns this key into the unique index reg_sim_use_student_day (a class row has no student).
   IF (SELECT pg_get_constraintdef(oid) FROM pg_constraint
-       WHERE conrelid = 'public.reg_sim_use'::regclass AND contype = 'p') <> 'PRIMARY KEY (student_id, game, used_on)' THEN
+       WHERE conrelid = 'public.reg_sim_use'::regclass AND contype = 'p') IS DISTINCT FROM 'PRIMARY KEY (student_id, game, used_on)'
+     AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'reg_sim_use'
+                        AND indexname = 'reg_sim_use_student_day' AND indexdef LIKE 'CREATE UNIQUE INDEX%(student_id, game, used_on)') THEN
     RAISE EXCEPTION 'FAIL: the primary key of reg_sim_use is not (student_id, game, used_on)';
   END IF;
   SELECT count(*) INTO n FROM pg_constraint
@@ -72,10 +75,12 @@ BEGIN
     RAISE EXCEPTION 'FAIL: service_role lacks a right on reg_sim_use';
   END IF;
   SELECT count(*) INTO n FROM pg_trigger WHERE NOT tgisinternal
-     AND tgrelid IN ('public.reg_sim_use'::regclass, 'public.reg_students'::regclass, 'public.reg_accounts'::regclass);
+     AND tgrelid IN ('public.reg_sim_use'::regclass, 'public.reg_students'::regclass, 'public.reg_accounts'::regclass)
+     AND tgname NOT IN ('reg_students_sim_code_not_shared', 'reg_accounts_sim_class_code_not_shared'); -- class code guard
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % triggers on reg_sim_use, reg_students or reg_accounts', n; END IF;
   SELECT count(*) INTO n FROM pg_proc f JOIN pg_namespace s ON s.oid = f.pronamespace
-   WHERE s.nspname = 'public' AND (f.proname LIKE 'reg\_%' OR f.proname LIKE '%sim%');
+   WHERE s.nspname = 'public' AND (f.proname LIKE 'reg\_%' OR f.proname LIKE '%sim%')
+     AND f.proname <> 'reg_sim_code_not_shared'; -- the class code guard, checked by simulator-class-code.checks.sql
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % functions named reg_%% or %%sim%% in public', n; END IF;
   SELECT count(*) INTO n FROM pg_publication_tables WHERE schemaname = 'public' AND tablename LIKE 'reg\_%';
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % reg_ tables are in a publication (realtime)', n; END IF;

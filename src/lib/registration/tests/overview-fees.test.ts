@@ -257,12 +257,13 @@ describe('school Fees & payments: the money, above how to pay', () => {
     return m ? { tag: m[1], lines: [...m[2].matchAll(/<li>([^<]*)<\/li>/g)].map((l) => textOf(l[1])), after: textOf(m[3]) } : null;
   };
 
-  test('no student: the price per student of each open category first and open, then Your fees at zero, no Fees by category', () => {
+  test('no student: the price per student of each open category first and open, then Your fees with the simulator fee only, no Fees by category', () => {
     const html = fees(schoolDashboard({ cats: PRICED }));
     // What a new school needs comes before figures that are all at zero (final check, point a).
     assert.ok(html.indexOf('>Price per student in each category<') < html.indexOf('>Your fees</h2>'), 'above Your fees');
     assert.deepEqual(statOf(html, 'Registrations'), { value: '0', note: null });
-    assert.deepEqual(statOf(html, 'Total to pay'), { value: 'USD 0.00', note: null });
+    // Decision C1 (review P1): with no student, the USD 20 is the price of simulator access, so the total is not zero.
+    assert.deepEqual(statOf(html, 'Total to pay'), { value: 'USD 20.00', note: 'The simulator fee: no student registered yet.' });
     assert.equal(html.includes('Fees by category'), false);
     // Every category open to schools in category order, with its price or "price to be announced"; Capelli Soccer is
     // closed to schools and left out.
