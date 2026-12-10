@@ -1,7 +1,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  formatDate, formatDateTime, formatMoney, formatPhone, priceText, quotedNote, statementWords, WA, whatsappDigits, whatsappLink,
+  formatDate, formatDateTime, formatDayLong, formatMoney, formatPhone, formatSimCode, priceText, quotedNote, simCodeList, simCodeMessage,
+  statementWords, WA, whatsappDigits, whatsappLink,
 } from '@/lib/registration/format';
 import type { Account, Payment, Statement, WindowState } from '@/lib/registration/types';
 
@@ -11,7 +12,8 @@ function st(p: Partial<Statement>): Statement {
 }
 const ACCOUNT: Account = { id: '00000000-0000-4000-8000-000000000001', username: 'demo-school', org_name: 'Demo School',
   org_type: 'school', contact_name: 'Sam Coach', phone: '+9613123456', email: 'coach@example.org', consent_at: '2026-12-01T10:00:00Z',
-  status: 'approved', status_changed_at: '2026-12-02T10:00:00Z', created_at: '2026-12-01T10:00:00Z' };
+  status: 'approved', status_changed_at: '2026-12-02T10:00:00Z', created_at: '2026-12-01T10:00:00Z',
+  sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null };
 const PAYMENT: Payment = { id: '00000000-0000-4000-8000-000000000002', account_id: ACCOUNT.id, method: 'whish', amount_cents: 12050,
   paid_on: '2026-12-01', reference: 'W-1', receipt_type: 'image/jpeg', status: 'verified', review_note: null,
   reviewed_at: '2026-12-02T10:00:00Z', created_at: '2026-12-01T10:00:00Z' };
@@ -122,15 +124,30 @@ describe('WhatsApp', () => {
     assert.equal(whatsappLink('03123456', 'Hello a&b=c? #1'), 'https://wa.me/9613123456?text=Hello%20a%26b%3Dc%3F%20%231');
   });
   test('approved (open and closed window), rejected, suspended', () => {
-    assert.equal(WA.approved(ACCOUNT, ORIGIN, OPEN), 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is '
+    const fee = 'Each student you add gets a code for the MakeX simulators. The simulator fee is USD 20.00 for your school or club, '
+      + 'to pay by Friday 18 December 2026; it is deducted from your registration fees.';
+    assert.equal(WA.approved(ACCOUNT, ORIGIN, OPEN, 'USD', '2026-12-18'), 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is '
       + 'approved. You can now log in at https://make-x2026.vercel.app/registration/login with the username demo-school and register '
-      + 'your students.');
-    const closed = WA.approved(ACCOUNT, ORIGIN, { ...OPEN, open: false, reason: 'closed' });
-    assert.ok(closed.endsWith('with the username demo-school. Registration of students is closed; please contact us.'), closed);
+      + `your students. ${fee}`);
+    const closed = WA.approved(ACCOUNT, ORIGIN, { ...OPEN, open: false, reason: 'closed' }, 'USD', '2026-12-18');
+    assert.ok(closed.endsWith(`with the username demo-school. ${fee} Registration of students is closed; please contact us.`), closed);
+    assert.ok(WA.approved(ACCOUNT, ORIGIN, OPEN, 'LBP', '2026-12-25').includes('The simulator fee is LBP 20.00 for your school or '
+      + 'club, to pay by Friday 25 December 2026;'));
     assert.equal(WA.rejected(ACCOUNT), 'Hello Sam Coach, the sign-up of Demo School for MakeX Lebanon Registration 2027 was not '
       + 'accepted. Please contact us if you have any question.');
     assert.equal(WA.suspended(ACCOUNT), 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is suspended. '
-      + 'Please contact us.');
+      + "Your students' simulator codes are paused until the account is active again. Please contact us.");
+  });
+  test('approved: no simulator fee sentence when its last day is past, or on Reactivate (lastDay null)', () => {
+    const plain = 'Hello Sam Coach, the MakeX Lebanon Registration 2027 account of Demo School is approved. You can now log in at '
+      + 'https://make-x2026.vercel.app/registration/login with the username demo-school';
+    const late = { ...OPEN, today: '2026-12-28' };
+    assert.equal(WA.approved(ACCOUNT, ORIGIN, late, 'USD', '2026-12-18'), `${plain} and register your students.`);
+    assert.equal(WA.approved(ACCOUNT, ORIGIN, { ...late, open: false, reason: 'closed' }, 'USD', '2026-12-18'),
+      `${plain}. Registration of students is closed; please contact us.`);
+    assert.equal(WA.approved(ACCOUNT, ORIGIN, OPEN, 'USD', null), `${plain} and register your students.`);
+    // the last day itself still gets the sentence
+    assert.ok(WA.approved(ACCOUNT, ORIGIN, { ...OPEN, today: '2026-12-18' }, 'USD', '2026-12-18').includes('to pay by Friday 18 December 2026;'));
   });
   test('newPassword never contains a password', () => {
     const text = WA.newPassword(ACCOUNT, ORIGIN);
@@ -152,6 +169,32 @@ describe('WhatsApp', () => {
     assert.ok(rejected('Wrong amount!').includes('could not be verified: Wrong amount! Please see'));
     assert.ok(rejected('Is it ours?').includes(': Is it ours? Please'));
     assert.ok(rejected('Sent twice.').includes(': Sent twice. Please'));
+  });
+});
+
+describe('simulator codes and the long date (simulator sign-up, step 1)', () => {
+  test('formatDayLong: English weekday and month, computed in UTC from the day; anything else unchanged', () => {
+    assert.equal(formatDayLong('2026-12-18'), 'Friday 18 December 2026');
+    assert.equal(formatDayLong('2026-12-19'), 'Saturday 19 December 2026');
+    assert.equal(formatDayLong('2027-01-01'), 'Friday 1 January 2027');
+    assert.equal(formatDayLong('2028-02-29'), 'Tuesday 29 February 2028');
+    assert.equal(formatDayLong('not a day'), 'not a day');
+    assert.equal(formatDayLong('2026-13-01'), '2026-13-01');
+  });
+  test('formatSimCode groups the 8 characters after FIRE-', () => {
+    assert.equal(formatSimCode('TESTAB23'), 'FIRE-TEST-AB23');
+  });
+  test('simCodeMessage: one message for one family, with the code and where to type it', () => {
+    assert.equal(simCodeMessage('TESTAB23'), 'Your MakeX simulator code: FIRE-TEST-AB23\nOpen www.makexlebanon.com/simulator, choose your '
+      + 'simulator, and type the code when it asks for it. Keep it for yourself.');
+  });
+  test('simCodeList: heading, warning, then one line per student in the order given', () => {
+    assert.equal(simCodeList('Demo School', [
+      { first_name: 'Kid', last_name: 'One', category: 'Fire Cadet', sim_code: 'TESTAB23' },
+      { first_name: 'Kid', last_name: 'Two', category: 'Fire Fighter', sim_code: 'TESTCD45' },
+    ]), 'MakeX simulator codes – Demo School\nGive each student only their own line. Do not post this list in a group.\n'
+      + 'Kid One – Fire Cadet – FIRE-TEST-AB23\nKid Two – Fire Fighter – FIRE-TEST-CD45');
+    assert.equal(simCodeList('Demo School', []).split('\n').length, 2);
   });
 });
 

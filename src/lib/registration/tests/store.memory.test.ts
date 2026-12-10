@@ -125,3 +125,40 @@ describe('get-store', () => {
     assert.throws(() => getDemoStore(), /refused/);
   }));
 });
+
+describe('memory store: simulator code constraints (simulator-signup.sql)', () => {
+  test('a code already used gives DuplicateError naming the index, never the code', async () => {
+    const store = memoryStore({ simCode: () => 'TESTAB23' });
+    const a = await store.accounts.insert(account('school1'), T0);
+    const [cat] = await store.categories.list();
+    const student = { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05', team_name: null, parent_phone: null };
+    await store.students.insert(a.id, student, T0);
+    const err = await store.students.insert(a.id, { ...student, first_name: 'Maya' }, T0).then(() => null, (e: unknown) => e);
+    assert.ok(err instanceof DuplicateError);
+    assert.match(err.message, /"reg_students_sim_code"/);
+    assert.equal(err.message.includes('TESTAB23'), false);
+    assert.equal((await store.students.list()).length, 1);
+  });
+  test('a code of the wrong form is refused (reg_students_sim_code_form)', async () => {
+    for (const bad of ['abc', 'IL0O1234', 'TESTAB2', 'testab23']) {
+      const store = memoryStore({ simCode: () => bad });
+      const a = await store.accounts.insert(account('school1'), T0);
+      const [cat] = await store.categories.list();
+      await assert.rejects(store.students.insert(a.id, { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05',
+        team_name: null, parent_phone: null }, T0), /reg_students_sim_code_form/, bad);
+    }
+  });
+  test('use rows that Postgres would refuse are refused', async () => {
+    const store = memoryStore();
+    const a = await store.accounts.insert(account('school1'), T0);
+    const [cat] = await store.categories.list();
+    const s = await store.students.insert(a.id, { category_id: cat.id, first_name: 'Ali', last_name: 'Haddad', date_of_birth: '2018-03-05',
+      team_name: null, parent_phone: null }, T0);
+    const row = { student_id: s.id, account_id: a.id, game: 'fire-rescue', used_on: '2026-12-10' };
+    await assert.rejects(store.simUse.record({ ...row, game: 'Fire Chief' }), /check constraint/);
+    await assert.rejects(store.simUse.record({ ...row, used_on: '2026-11-30' }), /check constraint/);
+    await assert.rejects(store.simUse.record({ ...row, student_id: randomUUID() }), /foreign key/);
+    await assert.rejects(store.simUse.record({ ...row, account_id: randomUUID() }), /foreign key/);
+    assert.equal(store.simUseRows().length, 0);
+  });
+});

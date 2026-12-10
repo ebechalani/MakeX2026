@@ -29,7 +29,8 @@ const VALID: Record<Checked, string | boolean> = {
 const HEADING = 'text-xs font-semibold uppercase tracking-wider text-slate-400';
 /** A radio with its word: taller than a check row, so that it is easy to tap on a phone (UX review 20). */
 const RADIO_ROW = `${cls.checkRow} py-2`;
-const CONSENT = 'I confirm that the parents or guardians of the students I will register agreed to share their names, dates of birth and phone numbers with MakeX Lebanon for the MakeX 2027 competition. MakeX Lebanon keeps these data until 31 March 2028 and then deletes them.';
+// Simulator sign-up (design 5.4): the agreement covers the simulators and the record of their use too.
+const CONSENT = 'I confirm that the parents or guardians of the students I will register agreed to share their names, dates of birth and phone numbers with MakeX Lebanon for the MakeX 2027 competition and its simulators, and that MakeX Lebanon records on which days each student uses the simulators, and which ones. MakeX Lebanon keeps the registration data until 31 March 2028 and the simulator use for 90 days, and then deletes them.';
 
 /** Every wrong field with its sentence (validateSignup itself stops at the first one). */
 function signupErrors(input: Record<Checked, string | boolean>): Errors {

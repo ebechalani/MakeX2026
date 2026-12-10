@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { serviceDb } from '@/lib/registration/server/db';
-import { adminPassword, demoStoreEnabled, supabaseEnv } from '@/lib/registration/server/env';
+import { adminPassword, demoStoreEnabled, simulatorCheckSecrets, supabaseEnv } from '@/lib/registration/server/env';
 import { NotSetUpError } from '@/lib/registration/server/errors';
 
 // Every case starts from an environment without these variables and puts the previous values back afterwards.
 const KEYS = ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'REGISTRATION_ADMIN_PASSWORD',
-  'REGISTRATION_DEMO_STORE', 'VERCEL', 'VERCEL_ENV', 'ADMIN_PASSWORD'] as const;
+  'REGISTRATION_DEMO_STORE', 'VERCEL', 'VERCEL_ENV', 'ADMIN_PASSWORD', 'SIMULATOR_CHECK_SECRET'] as const;
 let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
@@ -144,5 +144,32 @@ describe('serviceDb', () => {
     assert.notEqual(b, a);
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'sb_secret_x';
     capture(() => assert.throws(() => serviceDb(), NotSetUpError));
+  });
+});
+
+describe('simulatorCheckSecrets (SIMULATOR_CHECK_SECRET, simulator sign-up)', () => {
+  test('a strong secret made at run time is the one secret', () => {
+    const secret = runtimePassword(30); // 40 base64url characters
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    assert.deepEqual(simulatorCheckSecrets(), [secret]);
+  });
+  test('missing, short, few different characters or containing "makex" (any case) count as missing, and say so in the log', () => {
+    const weak = [undefined, '', runtimePassword(23).slice(0, 31), 'ab'.repeat(20), 'abcdefghij'.repeat(4),
+      `${runtimePassword(30)}MaKeX`, `makex${runtimePassword(30)}`];
+    const logged: string[] = [];
+    for (const value of weak) {
+      if (value === undefined) delete process.env.SIMULATOR_CHECK_SECRET;
+      else process.env.SIMULATOR_CHECK_SECRET = value;
+      logged.push(...capture(() => assert.deepEqual(simulatorCheckSecrets(), [], String(value?.length))));
+    }
+    // logged once per server copy (the first time the check finds no secret), never with a value
+    assert.ok(logged.length <= 1, logged.join('|'));
+    for (const line of logged) assert.equal(line, '[registration] simulator check secret is not set');
+  });
+  test('32 characters with 12 different ones is enough; 11 different is not', () => {
+    process.env.SIMULATOR_CHECK_SECRET = 'abcdefghjkmn'.repeat(3).slice(0, 32);
+    assert.equal(simulatorCheckSecrets().length, 1);
+    process.env.SIMULATOR_CHECK_SECRET = 'abcdefghjkm'.repeat(3).slice(0, 32);
+    capture(() => assert.equal(simulatorCheckSecrets().length, 0));
   });
 });

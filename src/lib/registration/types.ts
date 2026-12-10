@@ -21,11 +21,15 @@ export const CURRENCIES: readonly Currency[] = ['USD', 'EUR'];
 export const RECEIPT_TYPES: readonly ReceiptType[] = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 export const RECEIPT_MAX_BYTES = 4 * 1024 * 1024;                     // 4194304
 export const RECEIPT_REQUEST_MAX_BYTES = RECEIPT_MAX_BYTES + 64 * 1024; // 4259840, below Vercel's 4.5 MB
+export const SIM_FEE_CENTS = 2000;                                    // the simulator fee of a school or club (USD 20.00)
 
 export interface Account {
   id: string; username: string; org_name: string; org_type: OrgType; contact_name: string;
   phone: string; email: string; consent_at: string; status: AccountStatus;
   status_changed_at: string | null; created_at: string;
+  sim_fee_stop_on: string | null;  // first Beirut day without simulator codes if the fee is unpaid; null until approval
+  sim_fee_waived: boolean;          // no simulator fee (the organiser's account for students without a club)
+  sim_consent_at: string | null;    // when the school or club agreed to the simulator use record; null = nothing recorded
 }
 export interface Category {
   id: string; code: string; name: string; min_age: number | null; max_age: number | null;
@@ -39,6 +43,7 @@ export interface Settings {
 export interface Student {
   id: string; account_id: string; category_id: string; first_name: string; last_name: string;
   date_of_birth: string; team_name: string | null; parent_phone: string | null; created_at: string; updated_at: string;
+  sim_code: string;                 // the simulator code: 8 characters, made by the database, shown as FIRE-XXXX-XXXX
 }
 export interface Payment {
   id: string; account_id: string; method: PaymentMethod; amount_cents: number; paid_on: string; reference: string;

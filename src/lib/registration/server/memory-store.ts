@@ -1,15 +1,16 @@
 import 'server-only';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { isIsoDate } from '../logic';
 import { DEFAULT_SETTINGS, SEED_CATEGORIES } from '../seed';
 import { CURRENCIES, PAYMENT_METHODS, RECEIPT_TYPES } from '../types';
 import type { Account, Category, Payment, ReceiptType, Settings, Student } from '../types';
-import { EMAIL_RE, USERNAME_RE, UUID_RE } from '../validate';
+import { EMAIL_RE, SIM_CODE_RE, SIM_GAME_RE, USERNAME_RE, UUID_RE } from '../validate';
 import { DuplicateError, NotSetUpError } from './errors';
-import type { AccountRecord, AttemptScope, PaymentRecord, SessionWithAccount, Store } from './store';
+import type { AccountRecord, AttemptScope, PaymentRecord, SessionWithAccount, SimUseRow, Store } from './store';
 
 export type MemoryStore = Store & {
   files: Map<string, { bytes: Buffer; type: ReceiptType }>;
+  simUseRows(): SimUseRow[];                                            // tests and browser checks: the use rows, as copies
   openDemoReceipt(token: string, now: Date): { bytes: Buffer; type: ReceiptType } | null;
 };
 
@@ -23,8 +24,10 @@ const ATTEMPT_SCOPES: readonly AttemptScope[] = ['account', 'ip', 'admin_ip', 's
 const PHONE_DB = /^\+?[0-9]{7,15}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const RECEIPT_PATH_DB = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp|pdf)$/;
+// supabase/simulator-signup.sql: the code alphabet (31 characters, no 0 O 1 I L); the form checks are in validate.ts.
+const SIM_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 
-// The CHECK, NOT NULL and foreign key constraints of supabase/registration-2027.sql, so that tests on this store fail
+// The CHECK, NOT NULL and foreign key constraints of supabase/registration-2027.sql and supabase/simulator-signup.sql, so that tests on this store fail
 // where Postgres would. char_length counts code points; btrim removes spaces only.
 const charLen = (s: unknown): number => (typeof s === 'string' ? Array.from(s).length : -1);
 const spaceTrimmed = (s: unknown): boolean => typeof s === 'string' && s === s.replace(/^ +| +$/g, '');
@@ -49,7 +52,8 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 // Read copies, built field by field: callers never hold a stored row, and never get a hash or a path by accident.
 function publicAccount(r: AccountRow): Account {
   return { id: r.id, username: r.username, org_name: r.org_name, org_type: r.org_type, contact_name: r.contact_name, phone: r.phone,
-    email: r.email, consent_at: r.consent_at, status: r.status, status_changed_at: r.status_changed_at, created_at: r.created_at };
+    email: r.email, consent_at: r.consent_at, status: r.status, status_changed_at: r.status_changed_at, created_at: r.created_at,
+    sim_fee_stop_on: r.sim_fee_stop_on, sim_fee_waived: r.sim_fee_waived, sim_consent_at: r.sim_consent_at };
 }
 function publicCategory(r: CategoryRow): Category {
   return { id: r.id, code: r.code, name: r.name, min_age: r.min_age, max_age: r.max_age, price_cents: r.price_cents, active: r.active,
@@ -58,7 +62,7 @@ function publicCategory(r: CategoryRow): Category {
 function copyStudent(r: Student): Student {
   return { id: r.id, account_id: r.account_id, category_id: r.category_id, first_name: r.first_name, last_name: r.last_name,
     date_of_birth: r.date_of_birth, team_name: r.team_name, parent_phone: r.parent_phone, created_at: r.created_at,
-    updated_at: r.updated_at };
+    updated_at: r.updated_at, sim_code: r.sim_code };
 }
 function publicPayment(r: PaymentRecord): Payment {
   return { id: r.id, account_id: r.account_id, method: r.method, amount_cents: r.amount_cents, paid_on: r.paid_on, reference: r.reference,
@@ -81,8 +85,9 @@ function accountFilter(filter: { accountId: string } | undefined): string | null
 /**
  * The same Store in memory, for tests and REGISTRATION_DEMO_STORE=memory (lost when the process ends).
  * seed (default true): the ten Season 2027 categories without prices, and the default settings.
+ * simCode (tests only): replaces the column default of reg_students.sim_code, to make a code clash happen on purpose.
  */
-export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
+export function memoryStore(options: { seed?: boolean; simCode?: () => string } = {}): MemoryStore {
   const accounts = new Map<string, AccountRow>();
   const sessions = new Map<string, SessionStored>();
   const attempts = new Map<string, AttemptRow>();
@@ -91,7 +96,16 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
   const payments = new Map<string, PaymentRecord>();
   const files = new Map<string, { bytes: Buffer; type: ReceiptType }>();
   const links = new Map<string, { path: string; expires: number }>();
+  const simUse = new Map<string, SimUseRow>();                       // key: student, game, day (the primary key)
   let settings: Settings | null = null;
+
+  /** The column default of reg_students.sim_code: 8 characters of the 31, from the strong generator. */
+  function newSimCode(): string {
+    if (options.simCode) return options.simCode();
+    let code = '';
+    for (let i = 0; i < 8; i += 1) code += SIM_CODE_ALPHABET[randomInt(SIM_CODE_ALPHABET.length)];
+    return code;
+  }
 
   if (options.seed !== false) {
     const at = new Date().toISOString();
@@ -125,8 +139,10 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
     constraint(r.team_name === null || (charLen(r.team_name) >= 1 && charLen(r.team_name) <= 60), what, 'reg_students_team_name_check');
     constraint(r.parent_phone === null || (typeof r.parent_phone === 'string' && PHONE_DB.test(r.parent_phone)), what,
       'reg_students_parent_phone_check');
+    constraint(typeof r.sim_code === 'string' && SIM_CODE_RE.test(r.sim_code), what, 'reg_students_sim_code_form');
     for (const other of students.values()) {
       if (other.id !== r.id && sameRegistration(other, r)) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_students_once_per_category"`);
+      if (other.id !== r.id && other.sim_code === r.sim_code) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_students_sim_code"`);
     }
   }
 
@@ -162,6 +178,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
           id, username: row.username, password_hash: row.password_hash, org_name: row.org_name, org_type: row.org_type,
           contact_name: row.contact_name, phone: row.phone, email: row.email, consent_at: row.consent_at, status: 'pending',
           status_changed_at: null, created_at: at, updated_at: at,
+          sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: row.consent_at,
         };
         accounts.set(id, rec);
         return publicAccount(rec);
@@ -198,6 +215,13 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
         r.password_hash = passwordHash;
         r.updated_at = now.toISOString();
         return true;
+      },
+      async startSimFee(id, stopOn) {
+        const r = accounts.get(id);
+        if (!r || r.sim_fee_stop_on !== null) return null;
+        constraint(isDate(stopOn), 'account simulator fee', 'reg_accounts_sim_fee_stop_on');
+        r.sim_fee_stop_on = stopOn;
+        return publicAccount(r);
       },
     },
 
@@ -341,7 +365,7 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
         const row: Student = {
           id: randomUUID(), account_id: accountId, category_id: fields.category_id, first_name: fields.first_name,
           last_name: fields.last_name, date_of_birth: fields.date_of_birth, team_name: fields.team_name ?? null,
-          parent_phone: fields.parent_phone ?? null, created_at: at, updated_at: at,
+          parent_phone: fields.parent_phone ?? null, created_at: at, updated_at: at, sim_code: newSimCode(),
         };
         checkStudentRow(row, what);
         students.set(row.id, row);
@@ -353,14 +377,38 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
         const next: Student = {
           id: r.id, account_id: r.account_id, category_id: fields.category_id, first_name: fields.first_name,
           last_name: fields.last_name, date_of_birth: fields.date_of_birth, team_name: fields.team_name ?? null,
-          parent_phone: fields.parent_phone ?? null, created_at: r.created_at, updated_at: now.toISOString(),
+          parent_phone: fields.parent_phone ?? null, created_at: r.created_at, updated_at: now.toISOString(), sim_code: r.sim_code,
         };
         checkStudentRow(next, 'student update');
         students.set(id, next);
         return copyStudent(next);
       },
       async remove(id) {
+        for (const [key, u] of simUse) if (u.student_id === id) simUse.delete(key); // ON DELETE CASCADE
         return students.delete(id);
+      },
+      async bySimCode(code) {
+        if (typeof code !== 'string' || !SIM_CODE_RE.test(code)) return null;
+        for (const r of students.values()) {
+          if (r.sim_code !== code) continue;
+          const a = accounts.get(r.account_id);
+          if (!a) return null;
+          return { id: r.id, account_id: r.account_id, account: { status: a.status, status_changed_at: a.status_changed_at,
+            created_at: a.created_at, sim_fee_stop_on: a.sim_fee_stop_on, sim_fee_waived: a.sim_fee_waived, sim_consent_at: a.sim_consent_at } };
+        }
+        return null;
+      },
+    },
+
+    simUse: {
+      async record(row) {
+        const what = 'simulator use insert';
+        foreignKey(students.has(row.student_id), what, 'reg_sim_use_student_id_fkey');
+        foreignKey(accounts.has(row.account_id), what, 'reg_sim_use_account_id_fkey');
+        constraint(typeof row.game === 'string' && SIM_GAME_RE.test(row.game), what, 'reg_sim_use_game_check');
+        constraint(isDate(row.used_on) && row.used_on >= '2026-12-01', what, 'reg_sim_use_used_on_check');
+        const key = `${row.student_id}|${row.game}|${row.used_on}`;
+        if (!simUse.has(key)) simUse.set(key, { student_id: row.student_id, account_id: row.account_id, game: row.game, used_on: row.used_on });
       },
     },
 
@@ -431,6 +479,10 @@ export function memoryStore(options: { seed?: boolean } = {}): MemoryStore {
       async remove(paths) {
         for (const p of paths) files.delete(p);
       },
+    },
+
+    simUseRows() {
+      return [...simUse.values()].map((u) => ({ student_id: u.student_id, account_id: u.account_id, game: u.game, used_on: u.used_on }));
     },
 
     openDemoReceipt(token, now) {

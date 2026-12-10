@@ -2,12 +2,14 @@
 
 // Every school's students (design 5.4, Students): search and filters, the Excel file of the rows shown (5.5), and add,
 // edit and remove at any time (the organiser is not bound by the registration window). The date a student was added is
-// in the Excel file only, so that the table fits a 1280 px laptop (UX review 11).
+// in the Excel file only, so that the table fits a 1280 px laptop (UX review 11). Simulator sign-up (design 5.6): a column
+// with each student's simulator code and Copy (the message for the family), for the codes the organiser hands out.
 import { useMemo, useRef, useState } from 'react';
 import { exportFileName, exportSheets, STUDENT_SHEET_WIDTHS } from '@/lib/registration/export';
-import { formatDate } from '@/lib/registration/format';
+import { formatDate, formatSimCode, simCodeMessage } from '@/lib/registration/format';
 import { ageOn, categoryLabel, searchMatches, sortCategories, sortStudents } from '@/lib/registration/logic';
 import type { Account, Student, StudentInput } from '@/lib/registration/types';
+import CopyButton from '../CopyButton';
 import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
 import { Modal } from '../Modal';
@@ -26,6 +28,9 @@ const ROW_BUTTONS = 'flex flex-col items-end gap-1 sm:flex-row sm:items-center s
 const TH_WIDE_ONLY = 'hidden text-left px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap sm:table-cell';
 const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top min-w-[10rem] sm:table-cell';
 const TD_WIDE_ONLY_NARROW = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
+// The simulator code above its Copy, in small fixed-width letters, under a header that may wrap: the column stays narrow,
+// and the age header may wrap too, so that the table keeps the width it had before the column.
+const TH_WRAP = cls.th.replace('whitespace-nowrap', '');
 const EXPORT_FAILED = 'The Excel file could not be made. Please try again.';
 
 /**
@@ -187,10 +192,11 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                 <th className={TH_WIDE_ONLY}>Account</th>
                 <th className={cls.th}>Student</th>
                 <th className={cls.th}>Date of birth</th>
-                <th className={cls.th}>{`Age on ${formatDate(ref)}`}</th>
+                <th className={TH_WRAP}>{`Age on ${formatDate(ref)}`}</th>
                 <th className={cls.th}>Category</th>
                 <th className={cls.th}>Team</th>
                 <th className={cls.th}>Parent phone</th>
+                <th className={TH_WRAP}>Simulator code</th>
                 <th className={cls.thAction}><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
@@ -214,6 +220,12 @@ export default function StudentsTab({ data, reload, notify }: AdminTabProps) {
                     <td className={TD_WIDE}>{c ? categoryLabel(c) : '—'}</td>
                     <td className={cls.td}>{s.team_name ?? '—'}</td>
                     <td className={TD_NOWRAP}>{s.parent_phone ?? '—'}</td>
+                    <td className="px-2 py-2.5 align-top whitespace-nowrap">
+                      <span className="flex flex-col items-start gap-1">
+                        <span className="font-mono text-xs text-white">{formatSimCode(s.sim_code)}</span>
+                        <CopyButton text={simCodeMessage(s.sim_code)} ariaLabel={`Copy the simulator code of ${s.first_name} ${s.last_name}`} />
+                      </span>
+                    </td>
                     <td className={cls.tdAction}>
                       <div className={ROW_BUTTONS}>
                         <button type="button" onClick={() => openForm({ mode: 'edit', student: s })} className={cls.btnRow}

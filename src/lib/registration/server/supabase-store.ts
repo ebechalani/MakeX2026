@@ -2,16 +2,19 @@ import 'server-only';
 import type { PostgrestError, SupabaseClient } from '@supabase/supabase-js';
 import type { Account, AccountStatus, Category, Currency, OrgType, Payment, PaymentMethod, PaymentStatus, ReceiptType, Settings,
   Student } from '../types';
-import { USERNAME_RE, UUID_RE } from '../validate';
+import { SIM_CODE_RE, USERNAME_RE, UUID_RE } from '../validate';
 import { DuplicateError, NotSetUpError } from './errors';
 import { supabaseReceipts } from './receipts';
-import type { AccountRecord, PaymentRecord, SessionKind, SessionWithAccount, Store } from './store';
+import type { AccountRecord, PaymentRecord, SessionKind, SessionWithAccount, SimCodeOwner, Store } from './store';
 
 // Columns read. password_hash and receipt_path are selected only by accounts.byUsername and payments.byId.
-const ACCOUNT_COLUMNS = 'id, username, org_name, org_type, contact_name, phone, email, consent_at, status, status_changed_at, created_at';
+// The simulator columns come from supabase/simulator-signup.sql: a portal deployed before it answers 503 (SQL first).
+const ACCOUNT_COLUMNS = 'id, username, org_name, org_type, contact_name, phone, email, consent_at, status, status_changed_at, created_at, sim_fee_stop_on, sim_fee_waived, sim_consent_at';
 const CATEGORY_COLUMNS = 'id, code, name, min_age, max_age, price_cents, active, sort_order';
 const SETTINGS_COLUMNS = 'registration_open, closing_date, reference_date, currency, allow_multi_category, bank_details, omt_details, whish_details, contact_details, updated_at';
-const STUDENT_COLUMNS = 'id, account_id, category_id, first_name, last_name, date_of_birth, team_name, parent_phone, created_at, updated_at';
+const STUDENT_COLUMNS = 'id, account_id, category_id, first_name, last_name, date_of_birth, team_name, parent_phone, created_at, updated_at, sim_code';
+// The simulator check reads only these (design 3.2): never a name, never the code itself back.
+const SIM_OWNER_COLUMNS = 'id, account_id, account:reg_accounts(status, status_changed_at, created_at, sim_fee_stop_on, sim_fee_waived, sim_consent_at)';
 const PAYMENT_COLUMNS = 'id, account_id, method, amount_cents, paid_on, reference, receipt_type, status, review_note, reviewed_at, created_at';
 const SESSION_COLUMNS = `token_hash, kind, account_id, expires_at, account:reg_accounts(${ACCOUNT_COLUMNS})`;
 const PAGE = 1000; // rows asked per request; the project's API "Max rows" setting may answer fewer
@@ -82,6 +85,7 @@ function toAccount(r: Row): Account {
     id: text(r.id), username: text(r.username), org_name: text(r.org_name), org_type: text(r.org_type) as OrgType,
     contact_name: text(r.contact_name), phone: text(r.phone), email: text(r.email), consent_at: text(r.consent_at),
     status: text(r.status) as AccountStatus, status_changed_at: textOrNull(r.status_changed_at), created_at: text(r.created_at),
+    sim_fee_stop_on: textOrNull(r.sim_fee_stop_on), sim_fee_waived: r.sim_fee_waived === true, sim_consent_at: textOrNull(r.sim_consent_at),
   };
 }
 function toCategory(r: Row): Category {
@@ -102,7 +106,7 @@ function toStudent(r: Row): Student {
   return {
     id: text(r.id), account_id: text(r.account_id), category_id: text(r.category_id), first_name: text(r.first_name),
     last_name: text(r.last_name), date_of_birth: text(r.date_of_birth), team_name: textOrNull(r.team_name),
-    parent_phone: textOrNull(r.parent_phone), created_at: text(r.created_at), updated_at: text(r.updated_at),
+    parent_phone: textOrNull(r.parent_phone), created_at: text(r.created_at), updated_at: text(r.updated_at), sim_code: text(r.sim_code),
   };
 }
 function toPayment(r: Row): Payment {
@@ -123,7 +127,7 @@ export function supabaseStore(db: SupabaseClient): Store {
         const { data, error } = await db.from('reg_accounts').insert({
           username: row.username, password_hash: row.password_hash, org_name: row.org_name, org_type: row.org_type,
           contact_name: row.contact_name, phone: row.phone, email: row.email, consent_at: row.consent_at,
-          created_at: at, updated_at: at,
+          sim_consent_at: row.consent_at, created_at: at, updated_at: at,
         }).select(ACCOUNT_COLUMNS).single();
         check(error, 'account insert');
         return toAccount(data as Row);
@@ -162,6 +166,13 @@ export function supabaseStore(db: SupabaseClient): Store {
           .eq('id', id).select('id');
         check(error, 'account password');
         return (data ?? []).length === 1;
+      },
+      async startSimFee(id, stopOn) {
+        if (!isUuid(id)) return null;
+        const { data, error } = await db.from('reg_accounts').update({ sim_fee_stop_on: stopOn })
+          .eq('id', id).is('sim_fee_stop_on', null).select(ACCOUNT_COLUMNS).maybeSingle();
+        check(error, 'account simulator fee');
+        return data ? toAccount(data as Row) : null;
       },
     },
 
@@ -308,6 +319,33 @@ export function supabaseStore(db: SupabaseClient): Store {
         const { data, error } = await db.from('reg_students').delete().eq('id', id).select('id');
         check(error, 'student delete');
         return (data ?? []).length === 1;
+      },
+      async bySimCode(code) {
+        if (typeof code !== 'string' || !SIM_CODE_RE.test(code)) return null;
+        const { data, error } = await db.from('reg_students').select(SIM_OWNER_COLUMNS).eq('sim_code', code).maybeSingle();
+        check(error, 'simulator code lookup');
+        if (!data) return null;
+        const r = data as Row;
+        const a = r.account !== null && typeof r.account === 'object' ? (r.account as Row) : null;
+        if (!a) return null;
+        const owner: SimCodeOwner = {
+          id: text(r.id), account_id: text(r.account_id),
+          account: {
+            status: text(a.status) as AccountStatus, status_changed_at: textOrNull(a.status_changed_at), created_at: text(a.created_at),
+            sim_fee_stop_on: textOrNull(a.sim_fee_stop_on), sim_fee_waived: a.sim_fee_waived === true, sim_consent_at: textOrNull(a.sim_consent_at),
+          },
+        };
+        return owner;
+      },
+    },
+
+    simUse: {
+      async record(row) {
+        const { error } = await db.from('reg_sim_use').upsert(
+          { student_id: row.student_id, account_id: row.account_id, game: row.game, used_on: row.used_on },
+          { onConflict: 'student_id,game,used_on', ignoreDuplicates: true },
+        );
+        check(error, 'simulator use insert');
       },
     },
 

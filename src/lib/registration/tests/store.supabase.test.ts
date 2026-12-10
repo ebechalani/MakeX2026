@@ -38,10 +38,10 @@ const OTHER = randomUUID();
 const CAT = randomUUID();
 const accountJson = (p: Record<string, unknown> = {}) => ({ id: ACC, username: 'demo-school', org_name: 'Demo School', org_type: 'school',
   contact_name: 'Sam Coach', phone: '+9613123456', email: 'coach@example.org', consent_at: '2026-12-02T10:00:00+00:00', status: 'pending',
-  status_changed_at: null, created_at: '2026-12-02T10:00:00+00:00', ...p });
+  status_changed_at: null, created_at: '2026-12-02T10:00:00+00:00', sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null, ...p });
 const studentJson = (i: number) => ({ id: randomUUID(), account_id: ACC, category_id: CAT, first_name: `Student${i}`, last_name: 'Test',
   date_of_birth: '2018-03-05', team_name: null, parent_phone: null, created_at: '2026-12-02T10:00:00+00:00',
-  updated_at: '2026-12-02T10:00:00+00:00' });
+  updated_at: '2026-12-02T10:00:00+00:00', sim_code: 'TESTAB23' });
 const paymentJson = (p: Record<string, unknown> = {}) => ({ id: randomUUID(), account_id: ACC, method: 'omt', amount_cents: 12050,
   paid_on: '2026-12-01', reference: 'OMT-1', receipt_type: 'application/pdf', status: 'pending', review_note: null, reviewed_at: null,
   created_at: '2026-12-02T10:00:00+00:00', ...p });
@@ -92,7 +92,9 @@ describe('supabase store: the verified REST and Storage calls', () => {
       'DELETE /rest/v1/reg_login_attempts?key_hash=eq.k1',
       'DELETE /rest/v1/reg_login_attempts?created_at=lt.2026-12-01T10:00:00.000Z',
       'GET /rest/v1/reg_sessions?select=token_hash,kind,account_id,expires_at,account:reg_accounts(id,username,org_name,org_type,'
-        + 'contact_name,phone,email,consent_at,status,status_changed_at,created_at)&token_hash=eq.h&kind=eq.school'
+        // Simulator sign-up: the school's session reads the three simulator columns too (on purpose, design 3.2).
+        + 'contact_name,phone,email,consent_at,status,status_changed_at,created_at,sim_fee_stop_on,sim_fee_waived,sim_consent_at)'
+        + '&token_hash=eq.h&kind=eq.school'
         + `&expires_at=gt.${ISO}`,
       `POST /storage/v1/object/registration-receipts/${path}`,
       `POST /storage/v1/object/sign/registration-receipts/${path}`,
@@ -138,8 +140,8 @@ describe('supabase store: columns read', () => {
   test('rows are rebuilt field by field: an extra column never comes through', async () => {
     const { store } = fake((c) => (c.path === '/rest/v1/reg_accounts' ? json([{ ...accountJson(), password_hash: 'scrypt$leak', extra: 1 }]) : undefined));
     const [a] = await store.accounts.list();
-    assert.deepEqual(keys(a), ['consent_at', 'contact_name', 'created_at', 'email', 'id', 'org_name', 'org_type', 'phone', 'status',
-      'status_changed_at', 'username']);
+    assert.deepEqual(keys(a), ['consent_at', 'contact_name', 'created_at', 'email', 'id', 'org_name', 'org_type', 'phone', 'sim_consent_at',
+      'sim_fee_stop_on', 'sim_fee_waived', 'status', 'status_changed_at', 'username']);
   });
   test('only byUsername selects the hash, and only payments.byId the receipt path', async () => {
     const { store, calls } = fake((c) => {
@@ -186,9 +188,11 @@ describe('supabase store: columns written (D17)', () => {
     await store.accounts.insert(row, NOW);
     await store.accounts.insert({ ...row, id: OTHER, status: 'approved', status_changed_at: ISO, extra: 1 } as never, NOW);
     for (const c of calls) {
+      // Simulator sign-up: a new sign-up agrees to the simulator use too, so the store writes sim_consent_at (design 3.3).
       assert.deepEqual(keys(c.body), ['consent_at', 'contact_name', 'created_at', 'email', 'org_name', 'org_type', 'password_hash', 'phone',
-        'updated_at', 'username']);
+        'sim_consent_at', 'updated_at', 'username']);
       assert.equal((c.body as { created_at: string }).created_at, ISO);
+      assert.equal((c.body as { sim_consent_at: string }).sim_consent_at, ISO, 'the agreement time is the sign-up agreement time');
     }
     assert.equal(calls[0].headers.get('accept'), 'application/vnd.pgrst.object+json');
   });
@@ -244,6 +248,65 @@ describe('supabase store: columns written (D17)', () => {
       'omt_details', 'reference_date', 'registration_open', 'updated_at', 'whish_details']);
     assert.equal((calls[3].body as { updated_at: string }).updated_at, ISO);
     assert.equal(calls[3].params.get('id'), 'eq.1');
+  });
+});
+
+describe('supabase store: simulator calls (simulator sign-up, step 1)', () => {
+  test('startSimFee writes only an empty date and reads the account back', async () => {
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_accounts'
+      ? json(accountJson({ status: 'approved', sim_fee_stop_on: '2026-12-19' })) : undefined));
+    const a = await store.accounts.startSimFee(ACC, '2026-12-19');
+    assert.equal(a?.sim_fee_stop_on, '2026-12-19');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'PATCH');
+    assert.deepEqual(calls[0].body, { sim_fee_stop_on: '2026-12-19' });
+    assert.equal(calls[0].params.get('id'), `eq.${ACC}`);
+    assert.equal(calls[0].params.get('sim_fee_stop_on'), 'is.null');
+    assert.equal(calls[0].params.get('select'), 'id,username,org_name,org_type,contact_name,phone,email,consent_at,status,status_changed_at,'
+      + 'created_at,sim_fee_stop_on,sim_fee_waived,sim_consent_at');
+    assert.equal(await store.accounts.startSimFee('abc', '2026-12-19'), null);
+    assert.equal(calls.length, 1, 'a malformed id is never sent');
+  });
+  test('startSimFee: no row matched (the date was set already) gives null', async () => {
+    const { store } = fake((c) => (c.path === '/rest/v1/reg_accounts' ? json([]) : undefined));
+    assert.equal(await store.accounts.startSimFee(ACC, '2026-12-19'), null);
+  });
+  test('bySimCode asks for exactly the owner columns and the account fields; a malformed code is never sent', async () => {
+    const id = randomUUID();
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_students' ? json({ id, account_id: ACC, first_name: 'Leak',
+      account: { status: 'approved', status_changed_at: '2026-12-02T10:00:00+00:00', created_at: '2026-12-01T10:00:00+00:00',
+        sim_fee_stop_on: '2026-12-19', sim_fee_waived: false, sim_consent_at: '2026-12-01T10:00:00+00:00', org_name: 'Leak' } }) : undefined));
+    const owner = await store.students.bySimCode('TESTAB23');
+    assert.deepEqual(owner, { id, account_id: ACC, account: { status: 'approved', status_changed_at: '2026-12-02T10:00:00+00:00',
+      created_at: '2026-12-01T10:00:00+00:00', sim_fee_stop_on: '2026-12-19', sim_fee_waived: false, sim_consent_at: '2026-12-01T10:00:00+00:00' } });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'GET');
+    assert.equal(calls[0].params.get('select'), 'id,account_id,account:reg_accounts(status,status_changed_at,created_at,sim_fee_stop_on,'
+      + 'sim_fee_waived,sim_consent_at)');
+    assert.equal(calls[0].params.get('sim_code'), 'eq.TESTAB23');
+    for (const bad of ['', 'testab23', 'TESTAB2', 'TESTAB234', 'TESTAB2O', 'TEST-B23', "' or 1=1"]) {
+      assert.equal(await store.students.bySimCode(bad), null, bad);
+    }
+    assert.equal(calls.length, 1, 'no request for a malformed code');
+  });
+  test('bySimCode: no student with the code gives null', async () => {
+    const { store } = fake((c) => (c.path === '/rest/v1/reg_students' ? json(null) : undefined));
+    assert.equal(await store.students.bySimCode('TESTAB23'), null);
+  });
+  test('simUse.record is one upsert that ignores a row already there (one row per student, game and day)', async () => {
+    const { store, calls } = fake();
+    const sid = randomUUID();
+    await store.simUse.record({ student_id: sid, account_id: ACC, game: 'fire-rescue', used_on: '2026-12-10', extra: 1 } as never);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'POST');
+    assert.equal(calls[0].path, '/rest/v1/reg_sim_use');
+    assert.equal(calls[0].params.get('on_conflict'), 'student_id,game,used_on');
+    assert.match(calls[0].headers.get('prefer') ?? '', /resolution=ignore-duplicates/);
+    assert.deepEqual(calls[0].body, { student_id: sid, account_id: ACC, game: 'fire-rescue', used_on: '2026-12-10' });
+  });
+  test('a failing use write throws (the route answers ok anyway)', async () => {
+    const { store } = fake((c) => (c.path === '/rest/v1/reg_sim_use' ? json({ code: '23503', message: 'fk' }, 409) : undefined));
+    await assert.rejects(store.simUse.record({ student_id: randomUUID(), account_id: ACC, game: 'fire-rescue', used_on: '2026-12-10' }));
   });
 });
 

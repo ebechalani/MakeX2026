@@ -3,8 +3,8 @@
 // What a school that is not approved sees after log-in (D5): waiting, not accepted or suspended (design 5.3.4).
 // "Check again" always answers: the server's error, or the time of a check that found no change.
 import { useState, type ReactNode } from 'react';
-import { formatDateTime, formatPhone } from '@/lib/registration/format';
-import type { AccountStatus, SchoolDashboard } from '@/lib/registration/types';
+import { formatDateTime, formatMoney, formatPhone } from '@/lib/registration/format';
+import { SIM_FEE_CENTS, type AccountStatus, type SchoolDashboard } from '@/lib/registration/types';
 import { CategoryGuide, Notice, cls } from '../ui';
 
 /**
@@ -38,6 +38,12 @@ export default function StatusScreen({ data, onReload, onLogout, loadError, logo
       <>
         <p>{`Thank you for signing up ${account.org_name}. MakeX Lebanon will check your details and approve your account. You will get a WhatsApp message on ${formatPhone(account.phone)} when it is approved.`}</p>
         <p className="whitespace-pre-line">{`If this number is wrong, contact MakeX Lebanon${contactEnd}`}</p>
+        <p className="whitespace-pre-line">
+          <strong className="text-white">Simulators.</strong>
+          {` After approval, each student you add gets a personal code for the MakeX simulators. The simulator fee is ${formatMoney(SIM_FEE_CENTS, settings.currency)} per school or club, to pay within 7 days of approval; it is deducted from your registration fees. `}
+          <strong className="text-white">Class soon?</strong>
+          {` Send us a message with your school or club name and we approve you quickly${contactEnd}`}
+        </p>
         <p>While you wait, prepare for each student: first name, last name, date of birth and category (team name and a parent&apos;s phone are optional).</p>
         <CategoryGuide categories={data.categories} referenceDate={settings.reference_date} currency={settings.currency} />
       </>
@@ -51,7 +57,7 @@ export default function StatusScreen({ data, onReload, onLogout, loadError, logo
     );
   } else {
     title = 'Account suspended';
-    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Please contact MakeX Lebanon${contactEnd}`}</p>;
+    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Your students' simulator codes are paused until it is active again. Please contact MakeX Lebanon${contactEnd}`}</p>;
   }
 
   async function check() {

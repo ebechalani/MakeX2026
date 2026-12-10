@@ -63,3 +63,27 @@ export function demoStoreEnabled(): boolean {
   }
   return true;
 }
+
+/** The strength rule of a simulator check secret, the same on both sites (design 8). */
+function strongSimulatorSecret(value: string | undefined): value is string {
+  if (typeof value !== 'string') return false;
+  const chars = Array.from(value);
+  return chars.length >= 32 && new Set(chars).size >= 12 && !value.toLowerCase().includes('makex');
+}
+
+let simulatorSecretMissingLogged = false;
+
+/**
+ * The secrets that www.makexlebanon.com may send to the simulator check (route 25): SIMULATOR_CHECK_SECRET when it has
+ * at least 32 characters, at least 12 different ones, and no "makex" in any letter case; a weaker value counts as
+ * missing. None: the check answers 401 to every call, as for a wrong secret, and this server copy logs it once.
+ */
+export function simulatorCheckSecrets(): string[] {
+  const value = process.env.SIMULATOR_CHECK_SECRET;
+  const secrets = strongSimulatorSecret(value) ? [value] : [];
+  if (secrets.length === 0 && !simulatorSecretMissingLogged) {
+    simulatorSecretMissingLogged = true;
+    console.error('[registration] simulator check secret is not set');
+  }
+  return secrets;
+}

@@ -83,11 +83,12 @@ export function runtimeAdminPassword(): string {
   }
 }
 
-/** Before each route test (6.1): demo mode on, no Vercel or service-key variable, a fresh organiser password and store. */
+/** Before each route test (6.1): demo mode on, no Vercel, service-key or simulator secret variable, a fresh organiser password and store. */
 export function resetRouteEnv(): void {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SIMULATOR_CHECK_SECRET; // the simulator check tests set their own, made at run time
   process.env.REGISTRATION_DEMO_STORE = 'memory';
   process.env.REGISTRATION_ADMIN_PASSWORD = runtimeAdminPassword();
   resetDemoStore();
@@ -165,4 +166,21 @@ export async function approve(id: string, admin?: string): Promise<Response> {
   const res = await setStatus(id, 'approved', admin);
   if (res.status !== 200) throw new Error(`approval failed: ${res.status}`);
   return res;
+}
+
+/** A simulator check secret made at run time: 40 base64url characters, 12 or more different, never containing "makex". */
+export function runtimeSimulatorSecret(): string {
+  for (;;) {
+    const value = randomBytes(30).toString('base64url');
+    if (!value.toLowerCase().includes('makex') && new Set(value).size >= 12) return value;
+  }
+}
+
+/** A call of the simulator check as the server of www.makexlebanon.com sends it: no Origin, no cookie. */
+export function simulatorReq(body: unknown, auth: string | null, headers: Record<string, string> = {}): NextRequest {
+  const h = new Headers({ 'content-type': 'application/json', ...headers });
+  if (auth !== null) h.set('authorization', auth);
+  return new NextRequest(`${ORIGIN}/api/registration/simulator/check`, {
+    method: 'POST', headers: h, body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
 }

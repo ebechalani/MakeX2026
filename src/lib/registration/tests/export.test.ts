@@ -14,14 +14,14 @@ const SETTINGS: Settings = { registration_open: true, closing_date: null, refere
   allow_multi_category: true, bank_details: '', omt_details: '', whish_details: '', contact_details: '', updated_at: '2026-12-01T00:00:00Z' };
 const ZETA: Account = { id: uuid(1), username: 'zeta', org_name: 'Zeta School', org_type: 'school', contact_name: 'Sam Coach',
   phone: '+9613123456', email: 'zeta@example.org', consent_at: '2026-12-01T00:00:00Z', status: 'approved', status_changed_at: null,
-  created_at: '2026-12-01T00:00:00Z' };
+  created_at: '2026-12-01T00:00:00Z', sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null };
 const ALPHA: Account = { ...ZETA, id: uuid(2), username: 'alpha', org_name: 'Alpha Club', org_type: 'club', contact_name: 'Lee Trainer',
   phone: '03123456', status: 'pending' };
 let n = 0;
 function student(p: Partial<Student> & Pick<Student, 'first_name' | 'last_name' | 'account_id' | 'category_id'>): Student {
   n += 1;
   return { id: uuid(1000 + n), date_of_birth: '2022-05-05', team_name: null, parent_phone: null,
-    created_at: `2026-12-01T10:${String(n).padStart(2, '0')}:00.000Z`, updated_at: '2026-12-01T10:00:00.000Z', ...p };
+    created_at: `2026-12-01T10:${String(n).padStart(2, '0')}:00.000Z`, updated_at: '2026-12-01T10:00:00.000Z', sim_code: 'TESTCD22', ...p };
 }
 const CADET = cat('fire-cadet-4-5').id;
 const FIGHTER = cat('fire-fighter-8-9').id;

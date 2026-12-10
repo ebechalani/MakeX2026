@@ -30,6 +30,12 @@ function isDuplicateError(e: unknown): boolean {
   return e instanceof DuplicateError || (e instanceof Error && e.name === 'DuplicateError');
 }
 
+/** The database drew a simulator code that another student has (about 1 in 852 billion per student): draw again. */
+function isCodeClash(e: unknown): boolean {
+  return isDuplicateError(e) && (e as Error).message.includes('reg_students_sim_code');
+}
+const CODE_RETRIES = 3;
+
 /** A school can change its students only while the window is open (Beirut day). */
 function assertWindowOpen(settings: Settings, now: Date): void {
   if (!registrationWindow(settings, todayIn(now)).open) throw new HttpError(403, S.closed);
@@ -60,6 +66,7 @@ function sameCategoryConflict(accountId: string, value: StudentFields, categorie
   const existing: Student = {
     id: '', account_id: accountId, category_id: value.category_id, first_name: value.first_name, last_name: value.last_name,
     date_of_birth: value.date_of_birth, team_name: value.team_name, parent_phone: value.parent_phone, created_at: '', updated_at: '',
+    sim_code: '',
   };
   return new HttpError(409, duplicateMessage({ kind: 'same_category', existing }, value, categories));
 }
@@ -86,12 +93,19 @@ export async function addStudent(store: Store, actor: Actor, body: Record<string
   assertEligible(value, category, settings);
   const duplicate = findDuplicate(value, existing, settings.allow_multi_category);
   if (duplicate) throw new HttpError(409, duplicateMessage(duplicate, value, categories));
-  let student: Student;
-  try {
-    student = await store.students.insert(accountId, value, now);
-  } catch (e) {
-    if (isDuplicateError(e)) throw sameCategoryConflict(accountId, value, categories);
-    throw e;
+  let student: Student | null = null;
+  // A code clash is inserted again, at most 3 times (design 3.1); any other unique error keeps the "already registered" answer.
+  for (let retry = 0; student === null; retry += 1) {
+    try {
+      student = await store.students.insert(accountId, value, now);
+    } catch (e) {
+      if (isCodeClash(e)) {
+        if (retry < CODE_RETRIES) continue;
+        throw new Error('student insert: no free simulator code after 4 tries');
+      }
+      if (isDuplicateError(e)) throw sameCategoryConflict(accountId, value, categories);
+      throw e;
+    }
   }
   // Insert, then check (as the rate limits record, then count): of two adds sent at once, neither can check without
   // seeing the other. Near the cap the registrations kept never pass 500; with one category per child, the same child is

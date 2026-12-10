@@ -13,10 +13,19 @@ export interface AttemptStore {                                         // as ve
   purge(before: Date): Promise<void>;
 }
 export interface AccountRecord extends Account { password_hash: string }
-export type NewAccount = Omit<AccountRecord, 'id' | 'status' | 'status_changed_at' | 'created_at'>;
+/** sim_consent_at is not given: the store writes consent_at there (the sign-up text names the simulator use, design 5.4). */
+export type NewAccount = Omit<AccountRecord, 'id' | 'status' | 'status_changed_at' | 'created_at' | 'sim_fee_stop_on' | 'sim_fee_waived'
+  | 'sim_consent_at'>;
 export interface SessionRow { token_hash: string; kind: SessionKind; account_id: string | null; expires_at: string }
 export interface SessionWithAccount extends SessionRow { account: Account | null }
 export interface PaymentRecord extends Payment { receipt_path: string }
+/** The student row of a simulator code and the account fields the check needs (design 3.2, students.bySimCode). */
+export interface SimCodeOwner {
+  id: string; account_id: string;
+  account: Pick<Account, 'status' | 'status_changed_at' | 'created_at' | 'sim_fee_stop_on' | 'sim_fee_waived' | 'sim_consent_at'>;
+}
+/** One day of use of one simulator by one student row (reg_sim_use): no time, no score, no device. */
+export interface SimUseRow { student_id: string; account_id: string; game: string; used_on: string }
 export type NewPayment = Pick<PaymentRecord, 'id' | 'account_id' | 'method' | 'amount_cents' | 'paid_on' | 'reference' | 'receipt_path' | 'receipt_type'>;
 export interface ReceiptStore {
   put(path: string, bytes: Buffer, type: ReceiptType): Promise<void>;
@@ -31,6 +40,7 @@ export interface Store {
     list(): Promise<Account[]>;                                         // org_name order
     setStatus(id: string, status: Exclude<AccountStatus, 'pending'>, now: Date): Promise<Account | null>;
     setPasswordHash(id: string, passwordHash: string, now: Date): Promise<boolean>;
+    startSimFee(id: string, stopOn: string): Promise<Account | null>;  // writes the date only when it is empty; else null
   };
   sessions: {
     insert(row: SessionRow): Promise<void>;
@@ -51,9 +61,13 @@ export interface Store {
   students: {
     list(filter?: { accountId: string }): Promise<Student[]>;           // created_at, id; a filter's accountId must be a UUID, else it throws
     byId(id: string): Promise<Student | null>;
-    insert(accountId: string, fields: StudentFields, now: Date): Promise<Student>;   // DuplicateError
+    insert(accountId: string, fields: StudentFields, now: Date): Promise<Student>;   // DuplicateError (a code clash names reg_students_sim_code)
     update(id: string, fields: StudentFields, now: Date): Promise<Student | null>;  // DuplicateError; never changes account_id
-    remove(id: string): Promise<boolean>;
+    remove(id: string): Promise<boolean>;                              // its use rows go with it
+    bySimCode(code: string): Promise<SimCodeOwner | null>;             // null for an unknown code or one of the wrong form
+  };
+  simUse: {
+    record(row: SimUseRow): Promise<void>;                              // the same student, game and day twice: one row
   };
   payments: {
     list(filter?: { accountId: string }): Promise<Payment[]>;          // newest first; never receipt_path; filter as in students.list

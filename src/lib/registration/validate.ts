@@ -12,6 +12,10 @@ export type Check<T> = { ok: true; value: T } | { ok: false; field: string; erro
 export const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
+/** A simulator code as stored and sent between the two sites: 8 of 31 characters (no 0 O 1 I L), no FIRE, no dash. */
+export const SIM_CODE_RE = /^[2-9A-HJKMNP-Z]{8}$/;
+/** The name of a simulator in a check and in a use row (`fire-chief`); the portal keeps no list. */
+export const SIM_GAME_RE = /^[a-z0-9-]{2,40}$/;
 /**
  * Control characters, zero-width and invisible characters, direction marks and overrides: they let two names look the
  * same. Also the blank "filler" letters (U+115F, U+1160, U+3164, U+FFA0), the soft hyphen, the blank Braille pattern and the

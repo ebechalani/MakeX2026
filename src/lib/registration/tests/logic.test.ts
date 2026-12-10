@@ -4,7 +4,7 @@ import {
   ageOn, ageRangeLabel, birthRange, birthRangeText, categoryLabel, categoryRoster, checkEligibility, computeStatement, countStudents,
   dateFromParts, dateParts, duplicateMessage, findDuplicate, findLookalike, fittingCategories, isIsoDate, normTeamName,
   paymentLookalikes, phoneSearchDigits, registrationWindow, sameStudent, searchMatches, sortCategories, sortStudents, studentKey,
-  toAsciiDigits, todayIn,
+  toAsciiDigits, todayIn, addDays, simFeeStopOn, simFeeLastDay, SIM_FEE_CENTS, SIM_FEE_START_FLOOR, SIM_FEE_FIRST_STOP,
 } from '@/lib/registration/logic';
 import { SEED_CATEGORIES } from '@/lib/registration/seed';
 import type { Account, Category, Payment, Student } from '@/lib/registration/types';
@@ -24,7 +24,7 @@ let seq = 0;
 function student(p: Partial<Student> & Pick<Student, 'first_name' | 'last_name'>): Student {
   seq += 1;
   return { id: uuid(1000 + seq), account_id: uuid(1), category_id: CADET_4_5.id, date_of_birth: '2022-05-05', team_name: null,
-    parent_phone: null, created_at: `2026-12-01T10:00:${String(seq % 60).padStart(2, '0')}.000Z`, updated_at: '2026-12-01T10:00:00.000Z', ...p };
+    parent_phone: null, created_at: `2026-12-01T10:00:${String(seq % 60).padStart(2, '0')}.000Z`, updated_at: '2026-12-01T10:00:00.000Z', sim_code: 'TESTCD22', ...p };
 }
 function payment(p: Partial<Payment>): Payment {
   seq += 1;
@@ -184,7 +184,7 @@ describe('order of students', () => {
   const fighter = cat(2, 'Fire Fighter', 8, 9, 30);
   const schoolA: Account = { id: uuid(11), username: 'zeta', org_name: 'Zeta School', org_type: 'school', contact_name: 'A B',
     phone: '03123456', email: 'a@example.org', consent_at: '2026-12-01T00:00:00Z', status: 'approved', status_changed_at: null,
-    created_at: '2026-12-01T00:00:00Z' };
+    created_at: '2026-12-01T00:00:00Z', sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null };
   const schoolB: Account = { ...schoolA, id: uuid(12), username: 'alpha', org_name: 'Alpha Club' };
   test('teams together, students without a team last, within a category; category order first', () => {
     const list = [
@@ -445,5 +445,34 @@ describe('dates', () => {
     assert.equal(isIsoDate(' 2027-01-01'), false);
     assert.equal(isIsoDate('0000-01-01'), false, 'Postgres has no year 0 (data review, finding 8)');
     assert.equal(isIsoDate('0001-01-01'), true);
+  });
+});
+
+describe('simulator fee dates (simulator sign-up, step 1)', () => {
+  test('addDays crosses months, years and 29 February', () => {
+    assert.equal(addDays('2026-12-18', 1), '2026-12-19');
+    assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+    assert.equal(addDays('2027-01-01', -1), '2026-12-31');
+    assert.equal(addDays('2028-02-28', 1), '2028-02-29');
+    assert.equal(addDays('2028-03-01', -1), '2028-02-29');
+    assert.equal(addDays('2026-12-12', 7), '2026-12-19');
+    assert.equal(addDays('2026-12-12', 0), '2026-12-12');
+  });
+  test('the fee is 20.00 and the dates are fixed', () => {
+    assert.equal(SIM_FEE_CENTS, 2000);
+    assert.equal(SIM_FEE_START_FLOOR, '2026-12-12');
+    assert.equal(SIM_FEE_FIRST_STOP, '2026-12-19');
+  });
+  test('simFeeStopOn: 7 days after the approval day, never before 19 December 2026', () => {
+    assert.equal(simFeeStopOn('2026-12-01'), '2026-12-19');
+    assert.equal(simFeeStopOn('2026-12-11'), '2026-12-19');
+    assert.equal(simFeeStopOn('2026-12-12'), '2026-12-19');
+    assert.equal(simFeeStopOn('2026-12-13'), '2026-12-20');
+    assert.equal(simFeeStopOn('2026-12-28'), '2027-01-04');
+  });
+  test('simFeeLastDay: the day before the stop day; from today when the date is missing', () => {
+    assert.equal(simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, '2026-12-30'), '2026-12-18');
+    assert.equal(simFeeLastDay({ sim_fee_stop_on: null }, '2026-12-10'), '2026-12-18');
+    assert.equal(simFeeLastDay({ sim_fee_stop_on: null }, '2026-12-20'), '2026-12-26');
   });
 });
