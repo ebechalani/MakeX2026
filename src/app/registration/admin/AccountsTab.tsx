@@ -4,7 +4,7 @@
 // and the password reset, which asks for the organiser password and then shows the new password once.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDateTime, formatPhone } from '@/lib/registration/format';
-import { phoneSearchDigits, searchMatches } from '@/lib/registration/logic';
+import { phoneSearchDigits, searchMatches, simFeeLastDay } from '@/lib/registration/logic';
 import { ORG_TYPE_LABELS } from '@/lib/registration/types';
 import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
 import { validateAdminConfirm } from '@/lib/registration/validate';
@@ -70,8 +70,15 @@ function EmailText({ email }: { email: string }) {
   return <>{email.slice(0, at + 1)}<wbr />{email.slice(at + 1)}</>;
 }
 
-function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window']): string | null {
-  if (a.status === 'approved') return WA.approved(a, origin, w);
+/** The question before Suspend: what the club loses until it is reactivated, its students' simulator codes included. */
+export function suspendConfirm(org: string): string {
+  return `Suspend ${org}? They will not be able to see or change their students or send payment receipts until you reactivate `
+    + "the account. Their students' simulator codes stop too.";
+}
+
+/** `reactivated`: the text right after Reactivate, which does not ask for the simulator fee again (see WA.approved). */
+function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window'], currency: string, reactivated = false): string | null {
+  if (a.status === 'approved') return WA.approved(a, origin, w, currency, reactivated ? null : simFeeLastDay(a, w.today));
   if (a.status === 'rejected') return WA.rejected(a);
   if (a.status === 'suspended') return WA.suspended(a);
   return null;
@@ -193,8 +200,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
   async function act(a: Account, action: Action) {
     if (action === 'reject'
       && !window.confirm(`Reject the sign-up of ${a.org_name}? They will not be able to register students.`)) return;
-    if (action === 'suspend' && !window.confirm(`Suspend ${a.org_name}? They will not be able to see or change their students or `
-      + 'send payment receipts until you reactivate the account.')) return;
+    if (action === 'suspend' && !window.confirm(suspendConfirm(a.org_name))) return;
     setError(null);
     notify(null);
     setBusyId(a.id);
@@ -215,7 +221,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
     notify({
       text: DONE_TEXT[action](updated.org_name),
       phone: updated.phone,
-      whatsapp: statusMessage(updated, origin, data.window) ?? undefined,
+      whatsapp: statusMessage(updated, origin, data.window, data.settings.currency, action === 'reactivate') ?? undefined,
     });
     void reload();
   }
@@ -262,7 +268,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
             <tbody className={cls.tbody}>
               {rows.map((a) => {
                 const busy = busyId === a.id;
-                const message = statusMessage(a, origin, data.window);
+                const message = statusMessage(a, origin, data.window, data.settings.currency);
                 const warnings = a.status === 'pending' ? sameContact(a, data.accounts) : [];
                 return (
                   <tr key={a.id} className={cls.tr}>

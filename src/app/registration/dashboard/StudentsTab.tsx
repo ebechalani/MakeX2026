@@ -4,12 +4,15 @@
 // registration is open (design 5.3.6). On a phone the date of birth, the age and the team sit under the name, so that the
 // table fits the screen with its buttons (UX review 6). No price on this tab: the organiser asked to keep it in its own
 // tab (Fees & payments), so each category says how many registrations and teams it has, and the guide and the student
-// form leave the price out.
+// form leave the price out. Simulator sign-up (design 5.3): each student has a personal simulator code, shown in its
+// row with Copy (one message for one family; under the name below 1280 px), and "Copy all codes" copies the list in the
+// order of the tables. The codes are shown and copied also when registration is closed: they keep working.
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatDate } from '@/lib/registration/format';
+import { formatDate, formatSimCode, simCodeList, simCodeMessage } from '@/lib/registration/format';
 import { ageOn, categoryLabel, categoryRoster, countStudents, sortCategories, sortStudents } from '@/lib/registration/logic';
 import type { SchoolDashboard, Student, StudentInput } from '@/lib/registration/types';
+import CopyButton from '../CopyButton';
 import { api, type ApiResult } from '../request';
 import StudentForm from '../StudentForm';
 import { Modal } from '../Modal';
@@ -22,6 +25,13 @@ const TD_NAME = 'px-3 py-2.5 text-white align-top min-w-[8rem]';
 const TH_WIDE_ONLY = `${cls.th} hidden sm:table-cell`;
 const TD_WIDE_ONLY = 'hidden px-3 py-2.5 text-white/80 align-top sm:table-cell';
 const TD_WIDE_ONLY_NOWRAP = `${TD_WIDE_ONLY} whitespace-nowrap`;
+// The code column must not push the table past its frame (it fitted a 1024 px laptop before the column): the column is
+// there from xl (1280 px) up, with the code above its Copy in small fixed-width letters; below xl the code sits under the
+// name, as on a phone. The age header may wrap.
+const TH_WIDE_WRAP = `${cls.th.replace('whitespace-nowrap', '')} hidden sm:table-cell`;
+const TH_CODE = `${cls.th.replace('whitespace-nowrap', '')} hidden xl:table-cell`;
+const TD_CODE = 'hidden px-2 py-2.5 align-top whitespace-nowrap xl:table-cell';
+const CODE = 'font-mono text-xs text-white';
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export default function StudentsTab({ data, reload, notify, startAdding }: {
@@ -86,6 +96,9 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
   const teamsIn = new Map(categoryRoster(data.students, data.categories).rows.map((r) => [r.category_id, r.teams.length]));
   const n = data.students.length;
   const children = countStudents(data.students);
+  const codesText = simCodeList(data.account.org_name, groups.flatMap(({ c, rows }) => rows.map((s) => ({
+    first_name: s.first_name, last_name: s.last_name, category: categoryLabel(c), sim_code: s.sim_code,
+  }))));
   const countText = children === n
     ? plural(n, 'student', 'students')
     : `${plural(children, 'student', 'students')} · ${plural(n, 'registration', 'registrations')}`;
@@ -100,6 +113,25 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
           {n > 0 && <p className={cls.muted}>{countText}</p>}
         </div>
       )}
+
+      <div className={`${cls.card} space-y-2 text-sm text-white/80`}>
+        <p>
+          <strong className="text-white">Simulator codes.</strong>
+          {' Each student you add gets a personal code for the simulators of www.makexlebanon.com. Each student you add is also '
+            + 'registered for the MakeX 2027 competition in that category. Give each student only their own code. A student types '
+            + 'the code once on their device. For young children, type it for them once: it stays saved. On a shared tablet, press '
+            + '“Forget this code on this device” in the simulator at the end of the lesson.'}
+        </p>
+        {data.account.sim_consent_at !== null && (
+          <p>We record on which days each code is used, and in which simulator. No time, no score, no device.</p>
+        )}
+        {n > 0 && (
+          <div className="space-y-1 pt-1">
+            <CopyButton text={codesText} label="Copy all codes" />
+            <p className="text-xs text-white/60">Do not post the list in a class group: each student should see only their own code.</p>
+          </div>
+        )}
+      </div>
 
       {error && <Notice tone="error">{error}</Notice>}
 
@@ -125,9 +157,10 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
                   <tr>
                     <th className={cls.th}>Name</th>
                     <th className={TH_WIDE_ONLY}>Date of birth</th>
-                    <th className={TH_WIDE_ONLY}>{`Age on ${formatDate(ref)}`}</th>
+                    <th className={TH_WIDE_WRAP}>{`Age on ${formatDate(ref)}`}</th>
                     <th className={TH_WIDE_ONLY}>Team</th>
                     <th className={TH_WIDE_ONLY}>Parent phone</th>
+                    <th className={TH_CODE}>Simulator code</th>
                     {open && <th className={cls.thAction}><span className="sr-only">Actions</span></th>}
                   </tr>
                 </thead>
@@ -140,11 +173,21 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
                           {[formatDate(s.date_of_birth), plural(ageOn(s.date_of_birth, ref), 'year', 'years'), s.team_name ? `Team ${s.team_name}` : '']
                             .filter((x) => x !== '').join(' · ')}
                         </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 xl:hidden">
+                          <span className={CODE}>{formatSimCode(s.sim_code)}</span>
+                          <CopyButton text={simCodeMessage(s.sim_code)} ariaLabel={`Copy the simulator code of ${s.first_name} ${s.last_name}`} />
+                        </div>
                       </td>
                       <td className={TD_WIDE_ONLY_NOWRAP}>{formatDate(s.date_of_birth)}</td>
                       <td className={TD_WIDE_ONLY_NOWRAP}>{ageOn(s.date_of_birth, ref)}</td>
                       <td className={TD_WIDE_ONLY}>{s.team_name ?? '—'}</td>
                       <td className={TD_WIDE_ONLY_NOWRAP}>{s.parent_phone ?? '—'}</td>
+                      <td className={TD_CODE}>
+                        <span className="flex flex-col items-start gap-1">
+                          <span className={CODE}>{formatSimCode(s.sim_code)}</span>
+                          <CopyButton text={simCodeMessage(s.sim_code)} ariaLabel={`Copy the simulator code of ${s.first_name} ${s.last_name}`} />
+                        </span>
+                      </td>
                       {open && (
                         <td className={cls.tdAction}>
                           <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-1">

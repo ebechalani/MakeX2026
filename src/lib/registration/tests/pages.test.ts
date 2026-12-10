@@ -108,8 +108,11 @@ describe('school Students tab', () => {
   test('correctness 6: closed registration shows no Add, Edit, Add to another category or Remove; open shows them', () => {
     const buttons = (open: boolean) => [...render(h(StudentsTab, { ...schoolProps, startAdding: false, data: schoolDashboard({ students, open }) }))
       .matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((m) => m[1]);
-    assert.deepEqual(buttons(false), []);
-    assert.deepEqual(buttons(true), ['Add a student', 'Edit', 'Add to another category', 'Remove']);
+    // Simulator sign-up: the Copy buttons of the codes are there in both cases on purpose (the codes keep working when
+    // registration is closed): "Copy all codes", then one Copy under the name (below xl) and one in the code column (xl up).
+    const copies = ['Copy all codes', 'Copy', 'Copy'];
+    assert.deepEqual(buttons(false), copies);
+    assert.deepEqual(buttons(true), ['Add a student', ...copies, 'Edit', 'Add to another category', 'Remove']);
   });
 });
 

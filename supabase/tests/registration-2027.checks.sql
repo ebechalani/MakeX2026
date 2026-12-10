@@ -2,16 +2,18 @@
 -- Order (see the README, "For developers"): supabase-stub.sql, then registration-2027.sql twice, then
 --   UPDATE public.reg_categories SET price_cents = 5000 WHERE code = 'drone';
 --   UPDATE storage.buckets SET public = true WHERE id = 'registration-receipts';
--- then registration-2027.sql a third time, then this file. Run it with psql -v ON_ERROR_STOP=1:
+-- then registration-2027.sql a third time, then simulator-signup.sql (it adds the eighth table, reg_sim_use), then
+-- this file. Run it with psql -v ON_ERROR_STOP=1:
 -- every check raises 'FAIL: ...' when it does not hold, and the last line prints 'all checks passed'.
 -- The data checks (4 and 5) run inside BEGIN ... ROLLBACK and leave nothing behind.
 
--- 1. Objects: 7 tables, RLS on, no policies, no rights for anon/authenticated, all four for service_role,
---    no functions, views or triggers, one guard policy on storage.objects, no table in a publication.
+-- 1. Objects: 8 tables (the 7 of this file and reg_sim_use of simulator-signup.sql), RLS on, no policies, no rights for
+--    anon/authenticated, all four for service_role, no functions, views or triggers, one guard policy on
+--    storage.objects, no table in a publication.
 DO $$
 DECLARE
   tables text[] := ARRAY['reg_accounts', 'reg_sessions', 'reg_login_attempts', 'reg_categories',
-                         'reg_students', 'reg_payments', 'reg_settings'];
+                         'reg_students', 'reg_payments', 'reg_settings', 'reg_sim_use'];
   t text;
   r text;
   p text;
@@ -36,8 +38,8 @@ BEGIN
   END LOOP;
   SELECT count(*) INTO n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
    WHERE s.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'reg\_%';
-  IF n <> 7 THEN RAISE EXCEPTION 'FAIL: % reg_ tables in public (expected 7)', n; END IF;
-  RAISE NOTICE 'ok: the 7 tables exist with row level security on';
+  IF n <> 8 THEN RAISE EXCEPTION 'FAIL: % reg_ tables in public (expected 8)', n; END IF;
+  RAISE NOTICE 'ok: the 8 tables exist with row level security on';
   RAISE NOTICE 'ok: anon and authenticated have no rights on them; service_role has SELECT, INSERT, UPDATE and DELETE';
 
   SELECT count(*) INTO n FROM pg_policies WHERE schemaname = 'public' AND tablename = ANY (tables);

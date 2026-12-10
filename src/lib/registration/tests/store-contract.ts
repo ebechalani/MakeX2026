@@ -75,6 +75,10 @@ export function storeContract(name: string, make: () => Store): void {
     test('insert gives a pending account without the hash', async () => {
       const a = await make().accounts.insert(accountRow('demo-school'), T0);
       assert.equal(a.status, 'pending');
+      // Simulator sign-up: no fee date yet, no waiver, and the sign-up agreement covers the simulator use (design 3.3).
+      assert.equal(a.sim_fee_stop_on, null);
+      assert.equal(a.sim_fee_waived, false);
+      assert.equal(a.sim_consent_at && Date.parse(a.sim_consent_at), T0.getTime());
       assert.equal(a.status_changed_at, null);
       assert.equal('password_hash' in a, false);
       assert.match(a.id, /^[0-9a-f-]{36}$/);
@@ -158,6 +162,66 @@ export function storeContract(name: string, make: () => Store): void {
       await store.sessions.purgeExpired(at(30));
       assert.equal(await store.sessions.find(h4, 'admin', T0), null);
       assert.ok(await store.sessions.find(h3, 'school', T0));
+    });
+  });
+
+  describe(`${name}: simulator codes and use (simulator sign-up, step 1)`, () => {
+    test('a student has a code of the right form; two never share one; update keeps it', async () => {
+      const store = make();
+      const { a, b, cat1, cat2 } = await setup(store);
+      const codes = new Set<string>();
+      for (let i = 0; i < 60; i += 1) {
+        const s = await store.students.insert(i % 2 ? a.id : b.id, fields(i % 3 ? cat1 : cat2, { first_name: `Kid${String.fromCharCode(65 + (i % 26))}${i}` }), at(i));
+        assert.match(s.sim_code, /^[2-9A-HJKMNP-Z]{8}$/);
+        codes.add(s.sim_code);
+      }
+      assert.equal(codes.size, 60);
+      const [first] = await store.students.list({ accountId: a.id });
+      const changed = await store.students.update(first.id, fields(cat2, { first_name: 'Renamed' }), at(99));
+      assert.equal(changed?.sim_code, first.sim_code);
+      assert.equal((await store.students.byId(first.id))?.sim_code, first.sim_code);
+      await store.students.update(first.id, { ...fields(cat2, { first_name: 'Again' }), sim_code: 'TESTAB23' } as never, at(100));
+      assert.equal((await store.students.byId(first.id))?.sim_code, first.sim_code, 'an extra sim_code key never changes the code');
+    });
+    test('bySimCode gives the student, its account and only the account fields the check needs', async () => {
+      const store = make();
+      const { a, cat1 } = await setup(store);
+      const s = await store.students.insert(a.id, fields(cat1), at(1));
+      const owner = await store.students.bySimCode(s.sim_code);
+      assert.deepEqual(owner, { id: s.id, account_id: a.id, account: { status: 'pending', status_changed_at: null, created_at: a.created_at,
+        sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: a.sim_consent_at } });
+      await store.accounts.setStatus(a.id, 'approved', at(2));
+      assert.equal((await store.students.bySimCode(s.sim_code))?.account.status, 'approved');
+      const unused = s.sim_code === 'TESTAB23' ? 'TESTAB24' : 'TESTAB23';
+      assert.equal(await store.students.bySimCode(unused), null);
+      for (const bad of ['', s.sim_code.toLowerCase(), `${s.sim_code}2`, 'TESTAB2O']) assert.equal(await store.students.bySimCode(bad), null, bad);
+    });
+    test('startSimFee writes only an empty date', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      await store.accounts.setStatus(a.id, 'approved', at(2));
+      const dated = await store.accounts.startSimFee(a.id, '2026-12-19');
+      assert.equal(dated?.sim_fee_stop_on, '2026-12-19');
+      assert.equal(dated?.status, 'approved');
+      assert.equal(await store.accounts.startSimFee(a.id, '2026-12-25'), null, 'a date already set is never changed');
+      assert.equal((await store.accounts.byId(a.id))?.sim_fee_stop_on, '2026-12-19');
+      assert.equal(await store.accounts.startSimFee(randomUUID(), '2026-12-19'), null);
+    });
+    test('simUse.record twice on the same day and game is fine; a removed student takes its rows', async () => {
+      const store = make();
+      const { a, cat1 } = await setup(store);
+      const s = await store.students.insert(a.id, fields(cat1), at(1));
+      const row = { student_id: s.id, account_id: a.id, game: 'fire-rescue', used_on: '2026-12-10' };
+      await store.simUse.record(row);
+      await store.simUse.record(row);
+      await store.simUse.record({ ...row, game: 'fire-fighter' });
+      await store.simUse.record({ ...row, used_on: '2026-12-11' });
+      if (isMemoryStore(store)) {
+        assert.equal(store.simUseRows().length, 3);
+        assert.deepEqual(Object.keys(store.simUseRows()[0]).sort(), ['account_id', 'game', 'student_id', 'used_on']);
+        assert.equal(await store.students.remove(s.id), true);
+        assert.equal(store.simUseRows().length, 0);
+      }
     });
   });
 

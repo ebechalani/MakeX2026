@@ -23,9 +23,11 @@ import { POST as paymentsPOST } from '@/app/api/registration/payments/route';
 import { GET as receiptGET } from '@/app/api/registration/payments/[id]/receipt/route';
 import { GET as schoolGET } from '@/app/api/registration/school/route';
 import { POST as signupPOST } from '@/app/api/registration/signup/route';
+import { POST as simulatorCheckPOST } from '@/app/api/registration/simulator/check/route';
 import { POST as studentsPOST } from '@/app/api/registration/students/route';
 import { DELETE as studentDELETE, PATCH as studentPATCH } from '@/app/api/registration/students/[id]/route';
-import { computeStatement, todayIn } from '@/lib/registration/logic';
+import { computeStatement, simFeeStopOn, todayIn } from '@/lib/registration/logic';
+import { DuplicateError } from '@/lib/registration/server/errors';
 import { HttpError } from '@/lib/registration/server/http';
 import { attemptKey } from '@/lib/registration/server/rate-limit';
 import { confirmAdminPassword, startSession } from '@/lib/registration/server/session';
@@ -35,7 +37,8 @@ import type { AdminOverview, Category, Payment, SchoolDashboard, Student } from 
 import { centsToInput } from '@/lib/registration/validate';
 import {
   adminCookie, approve, cookieOf, ctx, deleteReq, demo, formReq, freshIp, getReq, jsonReq, ORIGIN, quietly, resetRouteEnv,
-  runtimeAdminPassword, SCHOOL_PASSWORD, setCookieLine, setStatus, signUp, signupBody, type ReqOptions, type SignedUp,
+  runtimeAdminPassword, runtimeSimulatorSecret, SCHOOL_PASSWORD, setCookieLine, setStatus, signUp, signupBody, simulatorReq, type ReqOptions,
+  type SignedUp,
 } from './helpers';
 import { jpeg, png } from './images';
 
@@ -1166,6 +1169,8 @@ describe('12. log-out', () => {
 // ---------------------------------------------------------------- 13
 
 describe('13. CSRF sweep', () => {
+  // Still 18 on purpose (simulator sign-up): route 25, the simulator check, is called by the server of
+  // www.makexlebanon.com, which sends no Origin; its guard is the shared secret (design 3.5), tested in 19.
   test('all 18 POST, PATCH and DELETE handlers refuse a foreign Origin, a missing Origin and a cross-site fetch (403)', async () => {
     const s = await approvedSchool();
     const admin = await adminCookie();
@@ -1394,6 +1399,8 @@ describe('16. production guard', () => {
       ['22', () => reviewPATCH(jsonReq(`/api/registration/admin/payments/${id}`, {}, { method: 'PATCH' }), ctx(id))],
       ['23', () => adminReceiptGET(getReq(`/api/registration/admin/payments/${id}/receipt`), ctx(id))],
       ['24', () => infoGET()],
+      // Route 25 with a good secret and body reaches the store, which refuses demo mode here too.
+      ['25', () => simulatorCheckPOST(simulatorReq({ code: 'TESTAB23', game: 'fire-rescue' }, `Bearer ${process.env.SIMULATOR_CHECK_SECRET}`))],
     ];
     const variants: [string, Record<string, string>][] = [
       ['VERCEL_ENV=production', { VERCEL_ENV: 'production' }], ['VERCEL=1', { VERCEL: '1' }], ['SUPABASE_SERVICE_ROLE_KEY', { SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }],
@@ -1401,6 +1408,7 @@ describe('16. production guard', () => {
     try {
       for (const [label, env] of variants) {
         resetRouteEnv();
+        process.env.SIMULATOR_CHECK_SECRET = runtimeSimulatorSecret();
         for (const [name, v] of Object.entries(env)) process.env[name] = v;
         for (const [route, call] of calls) {
           const { value: res, logged } = await quietly(call);
@@ -1712,5 +1720,272 @@ describe('18. final review: lost answers, requests sent at the same moment, the 
     assert.deepEqual(await bodyOf(res), {
       error: 'This is not a username. Use the username you chose when you signed up (letters, digits, dot, dash or underscore, no spaces), not your e-mail address.',
     });
+  });
+});
+
+// ---------------------------------------------------------------- 19
+
+describe('19. simulator sign-up: the check (route 25), codes on add, the fee date on approval', () => {
+  const REFUSED = { error: 'This request was refused.' };
+  const check = (body: unknown, auth: string | null, headers: Record<string, string> = {}) => simulatorCheckPOST(simulatorReq(body, auth, headers));
+  /** Counts the store lookups, to show that a refused call never reaches the database. */
+  function countLookups(): { count: () => number; restore: () => void } {
+    const store = demo();
+    const original = store.students.bySimCode;
+    let n = 0;
+    store.students.bySimCode = async (code) => { n += 1; return original.call(store.students, code); };
+    return { count: () => n, restore: () => { store.students.bySimCode = original; } };
+  }
+  async function studentWithCode(status: 'approved' | 'pending' | 'rejected' | 'suspended' = 'approved'): Promise<{ s: SignedUp; student: Student }> {
+    const s = await signUp();
+    await approve(s.id);
+    const student = await added(s.cookie, studentBody((await category('drone')).id));
+    if (status === 'pending') {
+      // there is no way back to pending through the routes: a fresh sign-up with a student written straight into the store
+      const p = await signUp();
+      return { s: p, student: await demo().students.insert(p.id, { category_id: student.category_id, first_name: 'Kid', last_name: 'Echo',
+        date_of_birth: '2015-03-05', team_name: null, parent_phone: null }, new Date()) };
+    }
+    if (status !== 'approved') assert.equal((await setStatus(s.id, status)).status, 200);
+    return { s, student };
+  }
+
+  test('no secret on the portal, or a weak one → 401 to every call, with no store call', async () => {
+    const lookups = countLookups();
+    try {
+      const { student } = await studentWithCode();
+      for (const value of [undefined, 'short-secret', 'ab'.repeat(20), `makex-${runtimeSimulatorSecret()}`]) {
+        if (value === undefined) delete process.env.SIMULATOR_CHECK_SECRET;
+        else process.env.SIMULATOR_CHECK_SECRET = value;
+        const { value: res } = await quietly(() => check({ code: student.sim_code, game: 'fire-rescue' }, `Bearer ${value ?? ''}`));
+        assert.equal(res.status, 401, String(value?.length));
+        assert.deepEqual(await bodyOf(res), REFUSED);
+      }
+      assert.equal(lookups.count(), 0);
+    } finally {
+      lookups.restore();
+    }
+  });
+
+  test('no header, a wrong secret, the secret without "Bearer " or with another case → 401, with no store call', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const lookups = countLookups();
+    try {
+      const { student } = await studentWithCode();
+      const body = { code: student.sim_code, game: 'fire-rescue' };
+      for (const auth of [null, '', `Bearer ${runtimeSimulatorSecret()}`, secret, `bearer ${secret}`, `Bearer  ${secret}`, `Bearer ${secret.slice(0, -1)}`, `Bearer ${secret}x`]) {
+        const res = await check(body, auth);
+        assert.equal(res.status, 401, String(auth?.length));
+        assert.deepEqual(await bodyOf(res), REFUSED);
+      }
+      assert.equal(lookups.count(), 0);
+    } finally {
+      lookups.restore();
+    }
+  });
+
+  test('a good call without Origin → 200 { verdict: "ok" } and nothing else: no name, club, category or code', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const { s, student } = await studentWithCode();
+    const res = await check({ code: student.sim_code, game: 'fire-rescue' }, `Bearer ${secret}`);
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.equal(text, '{"verdict":"ok"}');
+    for (const leak of [student.first_name, student.last_name, student.sim_code, s.username, 'Drone', 'Cedar']) assert.equal(text.includes(leak), false, leak);
+    assert.match(res.headers.get('cache-control') ?? '', /no-store/);
+    // a browser's foreign Origin changes nothing: the secret is the guard, and no browser holds it
+    assert.equal((await check({ code: student.sim_code, game: 'fire-rescue' }, `Bearer ${secret}`, { origin: 'https://www.makexlebanon.com' })).status, 200);
+  });
+
+  test('extra or missing key, a bad code, a bad game → 400; over 512 bytes → 413; not JSON → 415; broken JSON → 400', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const lookups = countLookups();
+    try {
+      const auth = `Bearer ${secret}`;
+      const bad: unknown[] = [
+        { code: 'TESTAB23', game: 'fire-rescue', name: 'x' }, { code: 'TESTAB23' }, { game: 'fire-rescue' }, {},
+        { code: 'testab23', game: 'fire-rescue' }, { code: 'FIRE-TEST-AB23', game: 'fire-rescue' }, { code: 'TESTAB2O', game: 'fire-rescue' },
+        { code: 'TESTAB2', game: 'fire-rescue' }, { code: 12345678, game: 'fire-rescue' }, { code: 'TESTAB23', game: 'Fire Rescue' },
+        { code: 'TESTAB23', game: 'f' }, { code: 'TESTAB23', game: 'x'.repeat(41) }, { code: 'TESTAB23', game: null }, [], 'null',
+      ];
+      for (const body of bad) {
+        const res = await check(body, auth);
+        assert.equal(res.status, 400, JSON.stringify(body));
+      }
+      assert.deepEqual(await bodyOf(await check({ code: 'TESTAB23', game: 'Fire Rescue' }, auth)), REFUSED);
+      assert.equal((await check({ code: 'TESTAB23', game: 'fire-rescue', pad: 'x'.repeat(520) }, auth)).status, 413);
+      assert.equal((await check({ code: 'TESTAB23', game: 'fire-rescue' }, auth, { 'content-type': 'text/plain' })).status, 415);
+      assert.equal((await check('{"code":', auth)).status, 400);
+      assert.equal(lookups.count(), 0);
+    } finally {
+      lookups.restore();
+    }
+  });
+
+  test('unknown → "unknown"; pending, rejected and suspended → "paused"; approved → "ok"', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const verdict = async (code: string) => bodyOf(await check({ code, game: 'fire-rescue' }, `Bearer ${secret}`));
+    const approved = await studentWithCode('approved');
+    const codes = new Set((await demo().students.list()).map((x) => x.sim_code));
+    let unused = 'TESTAB23';
+    for (let i = 0; codes.has(unused); i += 1) unused = `TESTAB${'23456789'[i % 8]}${'23456789'[(i >> 3) % 8]}`;
+    assert.deepEqual(await verdict(unused), { verdict: 'unknown' });
+    assert.deepEqual(await verdict(approved.student.sim_code), { verdict: 'ok' });
+    for (const status of ['pending', 'rejected', 'suspended'] as const) {
+      const { student } = await studentWithCode(status);
+      assert.deepEqual(await verdict(student.sim_code), { verdict: 'paused' }, status);
+    }
+    // reactivated: good again
+    const susp = await studentWithCode('suspended');
+    await approve(susp.s.id);
+    assert.deepEqual(await verdict(susp.student.sim_code), { verdict: 'ok' });
+  });
+
+  test('a use row only when the account agreed; one row per student, game and Beirut day; a removed student takes its rows', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const { s, student } = await studentWithCode();
+    const call = (game: string) => check({ code: student.sim_code, game }, `Bearer ${secret}`);
+    assert.equal((await call('fire-rescue')).status, 200);
+    assert.equal((await call('fire-rescue')).status, 200);
+    assert.equal((await call('fire-fighter')).status, 200);
+    const rows = demo().simUseRows();
+    assert.deepEqual(rows.map((r) => r.game).sort(), ['fire-fighter', 'fire-rescue']);
+    assert.ok(rows.every((r) => r.student_id === student.id && r.account_id === s.id && r.used_on === todayIn(new Date())));
+    assert.deepEqual(Object.keys(rows[0]).sort(), ['account_id', 'game', 'student_id', 'used_on']);
+    // an account without the agreement (signed up before the simulator sign-up): ok, and no row
+    const other = await studentWithCode();
+    const store = demo();
+    const original = store.students.bySimCode;
+    store.students.bySimCode = async (code) => {
+      const owner = await original.call(store.students, code);
+      return owner && { ...owner, account: { ...owner.account, sim_consent_at: null } };
+    };
+    try {
+      assert.deepEqual(await bodyOf(await check({ code: other.student.sim_code, game: 'fire-rescue' }, `Bearer ${secret}`)), { verdict: 'ok' });
+    } finally {
+      store.students.bySimCode = original;
+    }
+    assert.equal(demo().simUseRows().filter((r) => r.student_id === other.student.id).length, 0);
+    assert.equal((await removeStudent(s.cookie, student.id)).status, 200);
+    assert.equal(demo().simUseRows().filter((r) => r.student_id === student.id).length, 0);
+  });
+
+  test('a failing use write still answers "ok", and the log line never holds the code', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const { student } = await studentWithCode();
+    const store = demo();
+    const original = store.simUse.record;
+    store.simUse.record = async () => { throw new Error('simulator use insert: connection lost'); };
+    try {
+      const { value: res, logged } = await quietly(() => check({ code: student.sim_code, game: 'fire-rescue' }, `Bearer ${secret}`));
+      assert.equal(res.status, 200);
+      assert.deepEqual(await bodyOf(res), { verdict: 'ok' });
+      assert.deepEqual(logged, ['[registration] simulator use not recorded: simulator use insert: connection lost']);
+      assert.ok(logged.every((line) => !line.includes(student.sim_code)));
+    } finally {
+      store.simUse.record = original;
+    }
+  });
+
+  test('a store error on the lookup → 500 with the generic sentence (the site then lets the class play)', async () => {
+    const secret = runtimeSimulatorSecret();
+    process.env.SIMULATOR_CHECK_SECRET = secret;
+    const store = demo();
+    const original = store.students.bySimCode;
+    store.students.bySimCode = async () => { throw new Error('simulator code lookup: timeout'); };
+    try {
+      const { value: res } = await quietly(() => check({ code: 'TESTAB23', game: 'fire-rescue' }, `Bearer ${secret}`));
+      assert.equal(res.status, 500);
+      assert.deepEqual(await bodyOf(res), { error: 'Something went wrong. Please try again.' });
+    } finally {
+      store.students.bySimCode = original;
+    }
+  });
+
+  test('student add: a code clash is drawn again and never called "already registered"; four clashes → 500; a real duplicate is still 409', async () => {
+    const s = await approvedSchool();
+    const ff = await category('fire-fighter-8-9');
+    const store = demo();
+    const original = store.students.insert;
+    let clashes = 2;
+    let tries = 0;
+    store.students.insert = async (...args) => {
+      tries += 1;
+      if (clashes > 0) {
+        clashes -= 1;
+        throw new DuplicateError('student insert: duplicate key value violates unique constraint "reg_students_sim_code"');
+      }
+      return original.apply(store.students, args);
+    };
+    try {
+      const res = await addStudent(s.cookie, studentBody(ff.id));
+      assert.equal(res.status, 201);
+      assert.equal(tries, 3);
+      clashes = 99;
+      tries = 0;
+      const { value: stuck, logged } = await quietly(() => addStudent(s.cookie, studentBody(ff.id, { first_name: 'Maya' })));
+      assert.equal(stuck.status, 500);
+      assert.equal(tries, 4, 'the first try and 3 more');
+      assert.deepEqual(await bodyOf(stuck), { error: 'Something went wrong. Please try again.' });
+      assert.ok(logged.every((line) => !/already registered/.test(line)));
+    } finally {
+      store.students.insert = original;
+    }
+    const dup = await addStudent(s.cookie, studentBody(ff.id, { first_name: 'ALI' }));
+    assert.equal(dup.status, 409);
+    assert.match(((await bodyOf(dup)) as { error: string }).error, /is already registered in Fire Fighter 8–9\.$/);
+  });
+
+  test('approval writes the fee date and returns it; approving again or reactivating keeps it; a failing write keeps the approval', async () => {
+    const admin = await adminCookie();
+    const a = await signUp();
+    assert.equal((await demo().accounts.byId(a.id))?.sim_fee_stop_on, null, 'pending: no date');
+    const res = await setStatus(a.id, 'approved', admin);
+    assert.equal(res.status, 200);
+    const expected = simFeeStopOn(todayIn(new Date()));
+    assert.equal(((await bodyOf(res)) as { account: { sim_fee_stop_on: string } }).account.sim_fee_stop_on, expected);
+    assert.equal((await demo().accounts.byId(a.id))?.sim_fee_stop_on, expected);
+    assert.equal((await setStatus(a.id, 'suspended', admin)).status, 200);
+    assert.equal((await demo().accounts.byId(a.id))?.sim_fee_stop_on, expected, 'suspending keeps it');
+    // a date set earlier (say, an approval weeks ago) is never moved by a reactivation or a second approval
+    const b = await signUp();
+    await demo().accounts.startSimFee(b.id, '2027-01-04');
+    const again = await setStatus(b.id, 'approved', admin);
+    assert.equal(((await bodyOf(again)) as { account: { sim_fee_stop_on: string } }).account.sim_fee_stop_on, '2027-01-04');
+    assert.equal((await setStatus(b.id, 'approved', admin)).status, 200);
+    assert.equal((await demo().accounts.byId(b.id))?.sim_fee_stop_on, '2027-01-04');
+    const rejected = await signUp();
+    assert.equal((await setStatus(rejected.id, 'rejected', admin)).status, 200);
+    assert.equal((await demo().accounts.byId(rejected.id))?.sim_fee_stop_on, null, 'a rejection writes no date');
+    // the date write fails: the approval stands, and the log names no code
+    const c = await signUp();
+    const store = demo();
+    const original = store.accounts.startSimFee;
+    store.accounts.startSimFee = async () => { throw new Error('account simulator fee: timeout'); };
+    try {
+      const { value: ok, logged } = await quietly(() => setStatus(c.id, 'approved', admin));
+      assert.equal(ok.status, 200);
+      const body = (await bodyOf(ok)) as { account: { status: string; sim_fee_stop_on: string | null } };
+      assert.equal(body.account.status, 'approved');
+      assert.equal(body.account.sim_fee_stop_on, null);
+      assert.deepEqual(logged, ['[registration] simulator fee date not written: account simulator fee: timeout']);
+    } finally {
+      store.accounts.startSimFee = original;
+    }
+    assert.equal((await demo().accounts.byId(c.id))?.status, 'approved');
+  });
+
+  test('a new sign-up agrees to the simulator use: sim_consent_at is the sign-up agreement time', async () => {
+    const s = await signUp();
+    const a = await demo().accounts.byId(s.id);
+    assert.ok(a?.sim_consent_at);
+    assert.equal(a?.sim_consent_at, a?.consent_at);
+    assert.equal(a?.sim_fee_waived, false);
   });
 });

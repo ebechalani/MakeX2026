@@ -53,14 +53,17 @@ const QUERY_RULES: [string, RegExp][] = [
   ['Object.assign(', /Object\.assign\(/], ['spread of body, row or fields', /\.\.\.(body|row|fields)\b/],
 ];
 const ADMIN_LITERAL = /REGISTRATION_ADMIN_PASSWORD\s*[:=]\s*(['"\x60])[^'"\x60]{16,}\1/;
+// Simulator sign-up (design 13.1): no file sets the check secret to a real-looking literal of 32 or more characters.
+const SIM_SECRET_LITERAL = /SIMULATOR_CHECK_SECRET\s*[:=]\s*(['"\x60])[^'"\x60]{32,}\1/;
 
-/** The 22 route files of 1.2 and their handlers. */
+/** The 22 route files of 1.2 and their handlers, and route 25, the simulator check (simulator sign-up, design 3.5): 23 files. */
 const ROUTES: [string, string[]][] = [
   ['signup', ['POST']], ['login', ['POST']], ['logout', ['POST']], ['school', ['GET']], ['password', ['POST']], ['students', ['POST']],
   ['students/[id]', ['DELETE', 'PATCH']], ['payments', ['POST']], ['payments/[id]/receipt', ['GET']], ['demo-receipt', ['GET']],
   ['info', ['GET']], ['admin/login', ['POST']], ['admin/logout', ['POST']], ['admin/overview', ['GET']], ['admin/accounts/[id]', ['PATCH']],
   ['admin/accounts/[id]/password', ['POST']], ['admin/categories/[id]', ['PATCH']], ['admin/settings', ['PATCH']], ['admin/students', ['POST']],
   ['admin/students/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]', ['PATCH']], ['admin/payments/[id]/receipt', ['GET']],
+  ['simulator/check', ['POST']],
 ];
 
 describe('the scanner itself', () => {
@@ -84,6 +87,10 @@ describe('the scanner itself', () => {
     assert.match(`process.env.REGISTRATION_ADMIN_PASSWORD = '${'x'.repeat(16)}'`, ADMIN_LITERAL);
     assert.doesNotMatch("process.env.REGISTRATION_ADMIN_PASSWORD = 'short-pass'", ADMIN_LITERAL);
     assert.doesNotMatch("process.env.REGISTRATION_ADMIN_PASSWORD = 'MakeX' + 'a'.repeat(11)", ADMIN_LITERAL);
+    assert.match(`process.env.SIMULATOR_CHECK_SECRET = '${'x'.repeat(32)}'`, SIM_SECRET_LITERAL);
+    assert.match(`{ SIMULATOR_CHECK_SECRET: "${'x'.repeat(40)}" }`, SIM_SECRET_LITERAL);
+    assert.doesNotMatch(`process.env.SIMULATOR_CHECK_SECRET = '${'x'.repeat(31)}'`, SIM_SECRET_LITERAL);
+    assert.doesNotMatch("process.env.SIMULATOR_CHECK_SECRET = 'test-' + 'a'.repeat(40)", SIM_SECRET_LITERAL);
   });
 });
 
@@ -115,7 +122,8 @@ describe('imports', () => {
 });
 
 describe('route files', () => {
-  test('exactly the 22 route files of 1.2, each starting with the Node runtime and exporting only its handlers', () => {
+  // Simulator sign-up: 22 -> 23 on purpose, the check route that www.makexlebanon.com calls (design 3.5, R3).
+  test('exactly the 23 route files (22 of 1.2 and the simulator check), each starting with the Node runtime and exporting only its handlers', () => {
     const found = filesUnder(API).filter((f) => f.endsWith('/route.ts'));
     assert.deepEqual(found, ROUTES.map(([p]) => `${API}/${p}/route.ts`).sort());
     for (const [path, methods] of ROUTES) {
@@ -147,6 +155,28 @@ describe('the SQL file', () => {
   });
 });
 
+describe('the simulator SQL file (simulator sign-up, design 6.1)', () => {
+  const sql = readFileSync(join(ROOT, 'supabase', 'simulator-signup.sql'), 'utf8');
+  test('no function, view, trigger, policy or SECURITY DEFINER', () => {
+    for (const word of [/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i, /CREATE\s+(OR\s+REPLACE\s+)?VIEW/i, /CREATE\s+(OR\s+REPLACE\s+)?(CONSTRAINT\s+)?TRIGGER/i,
+      /CREATE\s+POLICY/i, /SECURITY\s+DEFINER/i, /public\s*=\s*true/i]) {
+      assert.doesNotMatch(sql, word);
+    }
+  });
+  test('ENABLE ROW LEVEL SECURITY once, on the use table, and the REVOKE from anon and authenticated', () => {
+    assert.equal(sql.match(/ENABLE ROW LEVEL SECURITY/g)?.length, 1);
+    assert.match(sql, /ALTER TABLE public\.reg_sim_use ENABLE ROW LEVEL SECURITY;/);
+    assert.match(sql, /REVOKE ALL ON TABLE public\.reg_sim_use FROM anon, authenticated;/);
+  });
+  test('the use table keeps no created_at (no time of day): student, account, game and day only', () => {
+    const table = /CREATE TABLE IF NOT EXISTS public\.reg_sim_use \(([\s\S]*?)\n\);/.exec(sql);
+    assert.ok(table, 'the CREATE TABLE of reg_sim_use');
+    assert.doesNotMatch(table[1], /created_at|timestamp/i);
+    const columns = table[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('PRIMARY KEY')).map((l) => l.split(/\s+/)[0]);
+    assert.deepEqual(columns, ['student_id', 'account_id', 'game', 'used_on']);
+  });
+});
+
 describe('what the files of the new section contain', () => {
   test('no sessionStorage, localStorage or createBrowserClient; only server/env.ts names NEXT_PUBLIC_SUPABASE_ANON_KEY', () => {
     for (const file of SECTION) {
@@ -172,6 +202,20 @@ describe('what the files of the new section contain', () => {
 
   test('no file, tests included, assigns a literal of 16 or more characters to REGISTRATION_ADMIN_PASSWORD', () => {
     for (const file of SECTION_AND_TESTS) assert.doesNotMatch(read(file), ADMIN_LITERAL, file);
+  });
+
+  test('only server/env.ts names SIMULATOR_CHECK_SECRET; no file, tests included, assigns it a literal of 32 or more characters', () => {
+    for (const file of SECTION) {
+      if (file !== `${SERVER}/env.ts`) assert.equal(read(file).includes('SIMULATOR_CHECK_SECRET'), false, file);
+    }
+    assert.ok(read(`${SERVER}/env.ts`).includes('SIMULATOR_CHECK_SECRET'), 'env.ts reads it');
+    for (const file of SECTION_AND_TESTS) assert.doesNotMatch(read(file), SIM_SECRET_LITERAL, file);
+  });
+
+  test('the new simulator files never name a kind of code: no "advanced", "full mission", "intermediate" or "level"', () => {
+    for (const file of [`${SERVER}/simulator.ts`, `${API}/simulator/check/route.ts`]) {
+      assert.doesNotMatch(read(file), /advanced|full mission|intermediate|level/i, file);
+    }
   });
 
   test('no file of the new section reads the legacy ADMIN_PASSWORD', () => {

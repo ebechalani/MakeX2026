@@ -28,14 +28,24 @@ export function account(n: number, over: Partial<Account> = {}): Account {
   return {
     id: uuid(n), username: `testschool${n}`, org_name: `Test School ${n}`, org_type: 'school', contact_name: 'Rana Testperson',
     phone: '+96135550101', email: `office${n}@school.example`, consent_at: T0, status: 'approved', status_changed_at: T0,
-    created_at: T0, ...over,
+    created_at: T0, sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: null, ...over,
   };
+}
+
+/** A made-up simulator code of the right form for fixture student n (never a real code). */
+export function fixtureSimCode(n: number): string {
+  const A = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+  let x = n + 1;
+  let out = '';
+  for (let i = 0; i < 4; i += 1) { out = A[x % A.length] + out; x = Math.floor(x / A.length); }
+  return `TEST${out}`;
 }
 
 export function student(n: number, accountN: number, code: string, over: Partial<Student> = {}): Student {
   return {
     id: uuid(1000 + n), account_id: uuid(accountN), category_id: catId(code), first_name: `Mira${String.fromCharCode(96 + (n % 26) + 1)}`,
-    last_name: 'Quillfeather', date_of_birth: '2018-03-12', team_name: null, parent_phone: null, created_at: T0, updated_at: T0, ...over,
+    last_name: 'Quillfeather', date_of_birth: '2018-03-12', team_name: null, parent_phone: null, created_at: T0, updated_at: T0,
+    sim_code: fixtureSimCode(n), ...over,
   };
 }
 

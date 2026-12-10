@@ -1,10 +1,11 @@
 // Money, dates, statement words and WhatsApp texts. Pure and browser-safe: it imports only types.ts.
-import { PAYMENT_METHOD_LABELS } from './types';
+import { PAYMENT_METHOD_LABELS, SIM_FEE_CENTS } from './types';
 import type { Account, Payment, Statement, WindowState } from './types';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
   'November', 'December'];
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** `USD 1,200.00`, `-USD 35.50`: the currency code, a plain space (never U+00A0), two decimals. */
 export function formatMoney(cents: number, currency: string): string {
@@ -22,6 +23,35 @@ export function formatDate(isoDate: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return isoDate;
   return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+/**
+ * `2026-12-18` → `Friday 18 December 2026`: English weekday and month, computed in UTC from the day itself (no time
+ * zone can move it). Anything else is returned unchanged.
+ */
+export function formatDayLong(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return isoDate;
+  const day = new Date(0);
+  day.setUTCFullYear(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return `${WEEKDAYS[day.getUTCDay()]} ${formatDate(isoDate)}`;
+}
+
+/** A simulator code as it is shown and typed: `7K2M9QXD` → `FIRE-7K2M-9QXD`. */
+export function formatSimCode(code: string): string {
+  return `FIRE-${code.slice(0, 4)}-${code.slice(4)}`;
+}
+
+/** What "Copy" puts on the clipboard for one student: one message for one family (design 5.3). */
+export function simCodeMessage(code: string): string {
+  return `Your MakeX simulator code: ${formatSimCode(code)}\n`
+    + 'Open www.makexlebanon.com/simulator, choose your simulator, and type the code when it asks for it. Keep it for yourself.';
+}
+
+/** What "Copy all codes" puts on the clipboard: a heading, a warning, then one line per student in the order given. */
+export function simCodeList(orgName: string, rows: { first_name: string; last_name: string; category: string; sim_code: string }[]): string {
+  return [`MakeX simulator codes – ${orgName}`, 'Give each student only their own line. Do not post this list in a group.',
+    ...rows.map((r) => `${r.first_name} ${r.last_name} – ${r.category} – ${formatSimCode(r.sim_code)}`)].join('\n');
 }
 
 /**
@@ -149,17 +179,29 @@ export function quotedNote(note: string): string {
 
 /** WhatsApp message texts (design 3.7). The temporary password is never put in a message or a link. */
 export const WA = {
-  approved(a: Account, origin: string, w: WindowState): string {
+  /**
+   * `lastDay`: the last day to pay the simulator fee (logic.ts simFeeLastDay). The simulator sentence is left out when
+   * that day is past (`w.today` after it: a reminder of an old approval must not name a past day) and when `lastDay` is
+   * null (the text after Reactivate: the club is told it is active again, not asked for the fee a second time).
+   */
+  approved(a: Account, origin: string, w: WindowState, currency: string, lastDay: string | null): string {
     const start = `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is approved. `
       + `You can now log in at ${origin}/registration/login with the username ${a.username}`;
-    return w.open ? `${start} and register your students.` : `${start}. Registration of students is closed; please contact us.`;
+    const simulators = lastDay !== null && lastDay >= w.today
+      ? ` Each student you add gets a code for the MakeX simulators. The simulator fee is ${formatMoney(SIM_FEE_CENTS, currency)} `
+        + `for your school or club, to pay by ${formatDayLong(lastDay)}; it is deducted from your registration fees.`
+      : '';
+    return w.open
+      ? `${start} and register your students.${simulators}`
+      : `${start}.${simulators} Registration of students is closed; please contact us.`;
   },
   rejected(a: Account): string {
     return `Hello ${a.contact_name}, the sign-up of ${a.org_name} for MakeX Lebanon Registration 2027 was not accepted. `
       + 'Please contact us if you have any question.';
   },
   suspended(a: Account): string {
-    return `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. Please contact us.`;
+    return `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. `
+      + "Your students' simulator codes are paused until the account is active again. Please contact us.";
   },
   newPassword(a: Account, origin: string): string {
     return `Hello ${a.contact_name}, MakeX Lebanon set a new temporary password for the Registration 2027 account of `

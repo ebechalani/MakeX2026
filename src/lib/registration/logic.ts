@@ -107,8 +107,31 @@ function utcDate(y: number, m: number, d: number): Date {
 }
 
 function dayAfter(iso: string): string {
-  const [y, m, d] = ymd(iso);
-  return isoFromUtc(utcDate(y, m, d + 1));
+  return addDays(iso, 1);
+}
+
+/** `YYYY-MM-DD` plus n days (n may be negative): `2026-12-31` + 1 → `2027-01-01`. */
+export function addDays(day: string, n: number): string {
+  const [y, m, d] = ymd(day);
+  return isoFromUtc(utcDate(y, m, d + n));
+}
+
+// The simulator fee of a school or club (design 3.3; step 1 has these exports, step 2A the fee state).
+export { SIM_FEE_CENTS } from './types';
+export const SIM_FEE_START_FLOOR = '2026-12-12';   // no 7 days start before this day
+export const SIM_FEE_FIRST_STOP = '2026-12-19';    // no code stops for the fee before this day, whatever a row says
+
+/** The stop day written at approval: the approval day (never before 12 December 2026) + 7. */
+export function simFeeStopOn(approvedOn: string): string {
+  return addDays(approvedOn > SIM_FEE_START_FLOOR ? approvedOn : SIM_FEE_START_FLOOR, 7);
+}
+
+/**
+ * The last day to pay the simulator fee, for the approval WhatsApp text: the day before the account's stop day, or, when
+ * the date was not written (the write failed), the day before the stop day of an approval today.
+ */
+export function simFeeLastDay(a: Pick<Account, 'sim_fee_stop_on'>, today: string): string {
+  return addDays(a.sim_fee_stop_on ?? simFeeStopOn(today), -1);
 }
 
 /**
