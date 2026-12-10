@@ -56,14 +56,15 @@ const ADMIN_LITERAL = /REGISTRATION_ADMIN_PASSWORD\s*[:=]\s*(['"\x60])[^'"\x60]{
 // Simulator sign-up (design 13.1): no file sets the check secret to a real-looking literal of 32 or more characters.
 const SIM_SECRET_LITERAL = /SIMULATOR_CHECK_SECRET\s*[:=]\s*(['"\x60])[^'"\x60]{32,}\1/;
 
-/** The 22 route files of 1.2 and their handlers, and route 25, the simulator check (simulator sign-up, design 3.5): 23 files. */
+/** The 22 route files of 1.2 and their handlers, route 25, the simulator check (simulator sign-up, design 3.5), and the two
+ *  "New class code" routes 26 (club) and 27 (organiser): 25 files. */
 const ROUTES: [string, string[]][] = [
   ['signup', ['POST']], ['login', ['POST']], ['logout', ['POST']], ['school', ['GET']], ['password', ['POST']], ['students', ['POST']],
   ['students/[id]', ['DELETE', 'PATCH']], ['payments', ['POST']], ['payments/[id]/receipt', ['GET']], ['demo-receipt', ['GET']],
   ['info', ['GET']], ['admin/login', ['POST']], ['admin/logout', ['POST']], ['admin/overview', ['GET']], ['admin/accounts/[id]', ['PATCH']],
   ['admin/accounts/[id]/password', ['POST']], ['admin/categories/[id]', ['PATCH']], ['admin/settings', ['PATCH']], ['admin/students', ['POST']],
   ['admin/students/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]', ['PATCH']], ['admin/payments/[id]/receipt', ['GET']],
-  ['simulator/check', ['POST']],
+  ['simulator/check', ['POST']], ['class-code', ['POST']], ['admin/accounts/[id]/class-code', ['POST']],
 ];
 
 describe('the scanner itself', () => {
@@ -123,7 +124,8 @@ describe('imports', () => {
 
 describe('route files', () => {
   // Simulator sign-up: 22 -> 23 on purpose, the check route that www.makexlebanon.com calls (design 3.5, R3).
-  test('exactly the 23 route files (22 of 1.2 and the simulator check), each starting with the Node runtime and exporting only its handlers', () => {
+  // Class code: 23 -> 25 on purpose, "New class code" for the club (26) and for the organiser (27).
+  test('exactly the 25 route files (22 of 1.2, the simulator check and the two class code routes), each starting with the Node runtime and exporting only its handlers', () => {
     const found = filesUnder(API).filter((f) => f.endsWith('/route.ts'));
     assert.deepEqual(found, ROUTES.map(([p]) => `${API}/${p}/route.ts`).sort());
     for (const [path, methods] of ROUTES) {

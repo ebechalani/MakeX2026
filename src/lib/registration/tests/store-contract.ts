@@ -225,6 +225,54 @@ export function storeContract(name: string, make: () => Store): void {
     });
   });
 
+  describe(`${name}: class codes (simulator-class-code.sql)`, () => {
+    test('get, setIfEmpty (writes only an empty code), replace, list and owner', async () => {
+      const store = make();
+      const { a, b } = await setup(store);
+      assert.equal(await store.classCodes.get(a.id), null);
+      assert.equal(await store.classCodes.setIfEmpty(a.id, 'TESTC2AS'), 'TESTC2AS');
+      assert.equal(await store.classCodes.setIfEmpty(a.id, 'TESTC3AS'), 'TESTC2AS', 'a code already set is kept');
+      assert.equal(await store.classCodes.get(a.id), 'TESTC2AS');
+      assert.equal(await store.classCodes.setIfEmpty(randomUUID(), 'TESTC4AS'), null);
+      assert.deepEqual(await store.classCodes.list(), [{ account_id: a.id, code: 'TESTC2AS' }]);
+      assert.deepEqual(await store.classCodes.owner('TESTC2AS'), { account_id: a.id, account: { status: 'pending', status_changed_at: null,
+        created_at: a.created_at, sim_fee_stop_on: null, sim_fee_waived: false, sim_consent_at: a.sim_consent_at } });
+      assert.equal(await store.classCodes.replace(a.id, 'TESTC5AS'), 'TESTC5AS');
+      assert.equal(await store.classCodes.owner('TESTC2AS'), null, 'the old code is gone at once');
+      assert.equal((await store.classCodes.owner('TESTC5AS'))?.account_id, a.id);
+      assert.equal(await store.classCodes.replace(randomUUID(), 'TESTC6AS'), null);
+      for (const bad of ['', 'testc5as', 'TESTC5A', 'TESTC5AS2', 'TESTC5AO']) assert.equal(await store.classCodes.owner(bad), null, bad);
+      // a class code is never another club's, nor a student's
+      const err = await store.classCodes.setIfEmpty(b.id, 'TESTC5AS').catch((e: unknown) => e);
+      assert.ok(err instanceof DuplicateError || (err instanceof Error && err.name === 'DuplicateError'));
+      assert.match((err as Error).message, /reg_accounts_sim_class_code/);
+      assert.equal((err as Error).message.includes('TESTC5AS'), false);
+      const kid = await store.students.insert(b.id, fields((await store.categories.list())[0].id), at(3));
+      const err2 = await store.classCodes.replace(b.id, kid.sim_code).catch((e: unknown) => e);
+      assert.ok(err2 instanceof Error && err2.name === 'DuplicateError');
+      assert.match((err2 as Error).message, /reg_accounts_sim_class_code/);
+      assert.equal(await store.classCodes.get(b.id), null);
+      // the account itself never carries the class code
+      assert.equal('sim_class_code' in ((await store.accounts.byId(a.id)) ?? {}), false);
+    });
+    test('class use: student_id null, one row per account, game and day; removing a student keeps it', async () => {
+      const store = make();
+      const { a, cat1 } = await setup(store);
+      const s = await store.students.insert(a.id, fields(cat1), at(1));
+      const row = { student_id: null, account_id: a.id, game: 'fire-chief', used_on: '2026-12-10' };
+      await store.simUse.record(row);
+      await store.simUse.record(row);
+      await store.simUse.record({ ...row, game: 'drone' });
+      await store.simUse.record({ student_id: s.id, account_id: a.id, game: 'fire-chief', used_on: '2026-12-10' });
+      if (isMemoryStore(store)) {
+        assert.equal(store.simUseRows().length, 3);
+        assert.equal(store.simUseRows().filter((r) => r.student_id === null).length, 2);
+        await store.students.remove(s.id);
+        assert.equal(store.simUseRows().length, 2);
+      }
+    });
+  });
+
   describe(`${name}: students`, () => {
     test('insert, list by account, byId, update, remove', async () => {
       const store = make();

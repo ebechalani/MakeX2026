@@ -24,8 +24,13 @@ export interface SimCodeOwner {
   id: string; account_id: string;
   account: Pick<Account, 'status' | 'status_changed_at' | 'created_at' | 'sim_fee_stop_on' | 'sim_fee_waived' | 'sim_consent_at'>;
 }
-/** One day of use of one simulator by one student row (reg_sim_use): no time, no score, no device. */
-export interface SimUseRow { student_id: string; account_id: string; game: string; used_on: string }
+/** The account of a class code and the account fields the check needs (supabase/simulator-class-code.sql). */
+export interface ClassCodeOwner { account_id: string; account: SimCodeOwner['account'] }
+/**
+ * One day of use of one simulator by one student row (reg_sim_use): no time, no score, no device. A row of a class code
+ * has no student (student_id null): one per account, simulator and day.
+ */
+export interface SimUseRow { student_id: string | null; account_id: string; game: string; used_on: string }
 export type NewPayment = Pick<PaymentRecord, 'id' | 'account_id' | 'method' | 'amount_cents' | 'paid_on' | 'reference' | 'receipt_path' | 'receipt_type'>;
 export interface ReceiptStore {
   put(path: string, bytes: Buffer, type: ReceiptType): Promise<void>;
@@ -67,8 +72,17 @@ export interface Store {
     bySimCode(code: string): Promise<SimCodeOwner | null>;             // null for an unknown code or one of the wrong form
   };
   simUse: {
-    record(row: SimUseRow): Promise<void>;                              // the same student, game and day twice: one row
+    record(row: SimUseRow): Promise<void>;                              // the same student (or class), game and day twice: one row
   };
+  // The class code of a school or club (reg_accounts.sim_class_code), never read with the account columns: a database
+  // where supabase/simulator-class-code.sql was not run answers NotSetUpError here, and nowhere else.
+  classCodes: {
+    list(): Promise<{ account_id: string; code: string }[]>;            // the accounts that have one
+    get(accountId: string): Promise<string | null>;                     // null: none yet, or no such account
+    setIfEmpty(accountId: string, code: string): Promise<string | null>; // writes only an empty code; the code it has now (null: no account)
+    replace(accountId: string, code: string): Promise<string | null>;   // null: no such account
+    owner(code: string): Promise<ClassCodeOwner | null>;               // null for an unknown code or one of the wrong form
+  };                                                                    // a clash (another account's or a student's code): DuplicateError naming reg_accounts_sim_class_code
   payments: {
     list(filter?: { accountId: string }): Promise<Payment[]>;          // newest first; never receipt_path; filter as in students.list
     byId(id: string): Promise<PaymentRecord | null>;                    // WITH receipt_path

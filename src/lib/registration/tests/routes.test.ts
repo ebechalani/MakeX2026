@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { PATCH as accountPATCH } from '@/app/api/registration/admin/accounts/[id]/route';
+import { POST as adminClassCodePOST } from '@/app/api/registration/admin/accounts/[id]/class-code/route';
 import { POST as resetPOST } from '@/app/api/registration/admin/accounts/[id]/password/route';
 import { PATCH as categoryPATCH } from '@/app/api/registration/admin/categories/[id]/route';
 import { POST as adminLoginPOST } from '@/app/api/registration/admin/login/route';
 import { POST as adminLogoutPOST } from '@/app/api/registration/admin/logout/route';
+import { POST as classCodePOST } from '@/app/api/registration/class-code/route';
 import { GET as overviewGET } from '@/app/api/registration/admin/overview/route';
 import { PATCH as reviewPATCH } from '@/app/api/registration/admin/payments/[id]/route';
 import { GET as adminReceiptGET } from '@/app/api/registration/admin/payments/[id]/receipt/route';
@@ -1169,9 +1171,9 @@ describe('12. log-out', () => {
 // ---------------------------------------------------------------- 13
 
 describe('13. CSRF sweep', () => {
-  // Still 18 on purpose (simulator sign-up): route 25, the simulator check, is called by the server of
+  // 18 plus the two "New class code" routes (26, 27). Route 25, the simulator check, is called by the server of
   // www.makexlebanon.com, which sends no Origin; its guard is the shared secret (design 3.5), tested in 19.
-  test('all 18 POST, PATCH and DELETE handlers refuse a foreign Origin, a missing Origin and a cross-site fetch (403)', async () => {
+  test('all 20 POST, PATCH and DELETE handlers refuse a foreign Origin, a missing Origin and a cross-site fetch (403)', async () => {
     const s = await approvedSchool();
     const admin = await adminCookie();
     const drone = await category('drone');
@@ -1198,8 +1200,12 @@ describe('13. CSRF sweep', () => {
       [20, (o) => adminStudentPATCH(patch(`/api/registration/admin/students/${student.id}`, studentBody(drone.id, { first_name: 'Evil' }), o), ctx(student.id))],
       [21, (o) => adminStudentDELETE(deleteReq(`/api/registration/admin/students/${student.id}`, o), ctx(student.id))],
       [22, (o) => reviewPATCH(patch(`/api/registration/admin/payments/${payment.id}`, { status: 'verified', note: '' }, o), ctx(payment.id))],
+      // Class code per club: "New class code" for the club (26) and for the organiser (27).
+      [26, (o) => classCodePOST(jsonReq('/api/registration/class-code', {}, o))],
+      [27, (o) => adminClassCodePOST(jsonReq(`/api/registration/admin/accounts/${s.id}/class-code`, {}, o), ctx(s.id))],
     ];
-    assert.deepEqual(handlers.map(([n]) => n), [1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22]);
+    assert.deepEqual(handlers.map(([n]) => n), [1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27]);
+    const classCodeBefore = await demo().classCodes.get(s.id);
     for (const [n, call] of handlers) {
       const variants: Record<string, string | null>[] = [{ origin: 'https://evil.example' }, { origin: null }, { 'sec-fetch-site': 'cross-site' }];
       for (const headers of variants) {
@@ -1214,6 +1220,7 @@ describe('13. CSRF sweep', () => {
     assert.equal((await demo().payments.byId(payment.id))?.status, 'pending');
     assert.equal((await category('drone')).active, true);
     assert.equal((await demo().settings.get()).bank_details, '');
+    assert.equal(await demo().classCodes.get(s.id), classCodeBefore);
     assert.equal((await getSchool(s.cookie)).status, 200);
     assert.equal((await getOverview(admin)).status, 200);
   });
@@ -1401,6 +1408,8 @@ describe('16. production guard', () => {
       ['24', () => infoGET()],
       // Route 25 with a good secret and body reaches the store, which refuses demo mode here too.
       ['25', () => simulatorCheckPOST(simulatorReq({ code: 'TESTAB23', game: 'fire-rescue' }, `Bearer ${process.env.SIMULATOR_CHECK_SECRET}`))],
+      ['26', () => classCodePOST(jsonReq('/api/registration/class-code', {}))],
+      ['27', () => adminClassCodePOST(jsonReq(`/api/registration/admin/accounts/${id}/class-code`, {}), ctx(id))],
     ];
     const variants: [string, Record<string, string>][] = [
       ['VERCEL_ENV=production', { VERCEL_ENV: 'production' }], ['VERCEL=1', { VERCEL: '1' }], ['SUPABASE_SERVICE_ROLE_KEY', { SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' }],

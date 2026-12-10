@@ -48,8 +48,17 @@ describe('school Fees & payments tab', () => {
     assert.match(html, /<fieldset class="m-0 min-w-0 space-y-4 border-0 p-0">[\s\S]*id="method"[\s\S]*id="receipt"[\s\S]*<\/fieldset>/);
   });
 
-  test('correctness 2: no price anywhere and no student, one verified payment: "Overpaid", as in Your fees above it', () => {
-    const data = schoolDashboard({ payments: [payment(2, 1, { amount_cents: 2000, status: 'verified', reviewed_at: T1 })] });
+  test('correctness 2: no price anywhere and no student, one verified payment of USD 20: the simulator fee, paid in full (review P1)', () => {
+    const paid = render(h(PaymentsTab, { ...schoolProps,
+      data: schoolDashboard({ payments: [payment(2, 1, { amount_cents: 2000, status: 'verified', reviewed_at: T1 })] }) }));
+    assert.match(textOf(paid), /How to pay Left to pay: USD 0\.00 Bank transfer /);
+    assert.deepEqual(statOf(paid, 'Left to pay'), { value: 'USD 0.00', note: 'Paid in full' });
+    assert.equal(textOf(paid).includes('Overpaid'), false);
+  });
+
+  test('correctness 2: an account without the simulator fee, no price anywhere and no student, one verified payment: "Overpaid", as in Your fees above it', () => {
+    const data = schoolDashboard({ account: account(1, { sim_fee_waived: true }),
+      payments: [payment(2, 1, { amount_cents: 2000, status: 'verified', reviewed_at: T1 })] });
     const fees = render(h(PaymentsTab, { ...schoolProps, data }));
     const html = textOf(fees);
     assert.match(html, /How to pay Overpaid: USD 20\.00 Bank transfer /);

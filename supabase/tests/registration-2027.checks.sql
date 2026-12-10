@@ -47,14 +47,16 @@ BEGIN
   RAISE NOTICE 'ok: 0 policies on the reg_ tables';
 
   SELECT count(*) INTO n FROM pg_proc f JOIN pg_namespace s ON s.oid = f.pronamespace
-   WHERE s.nspname = 'public' AND f.proname LIKE 'reg\_%';
+   WHERE s.nspname = 'public' AND f.proname LIKE 'reg\_%'
+     AND f.proname <> 'reg_sim_code_not_shared'; -- the one guard of simulator-class-code.sql, checked by its own checks file
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % functions named reg_%% in public', n; END IF;
   SELECT count(*) INTO n FROM pg_views WHERE schemaname = 'public' AND viewname LIKE 'reg\_%';
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % views named reg_%% in public', n; END IF;
   SELECT count(*) INTO n FROM pg_trigger WHERE NOT tgisinternal
-     AND tgrelid IN (SELECT to_regclass('public.' || x) FROM unnest(tables) AS x);
+     AND tgrelid IN (SELECT to_regclass('public.' || x) FROM unnest(tables) AS x)
+     AND tgname NOT IN ('reg_students_sim_code_not_shared', 'reg_accounts_sim_class_code_not_shared'); -- the guard's triggers
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % triggers on the reg_ tables', n; END IF;
-  RAISE NOTICE 'ok: no reg_ function or view in public, no trigger on the reg_ tables';
+  RAISE NOTICE 'ok: no reg_ function or view in public, no trigger on the reg_ tables (apart from the class code guard)';
 
   SELECT count(*) INTO n FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects';
   IF n <> 1 THEN RAISE EXCEPTION 'FAIL: % policies on storage.objects (expected exactly 1)', n; END IF;

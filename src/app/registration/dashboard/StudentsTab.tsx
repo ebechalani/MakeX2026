@@ -6,10 +6,12 @@
 // tab (Fees & payments), so each category says how many registrations and teams it has, and the guide and the student
 // form leave the price out. Simulator sign-up (design 5.3): each student has a personal simulator code, shown in its
 // row with Copy (one message for one family; under the name below 1280 px), and "Copy all codes" copies the list in the
-// order of the tables. The codes are shown and copied also when registration is closed: they keep working.
+// order of the tables. The codes are shown and copied also when registration is closed: they keep working. Class code
+// per club: above them, the club's class code for its students who are not registered for the competition, with Copy and
+// "New class code" (only for an approved club whose database has class codes: data.class_code is null otherwise).
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatDate, formatSimCode, simCodeList, simCodeMessage } from '@/lib/registration/format';
+import { classCodeMessage, formatDate, formatSimCode, simCodeList, simCodeMessage } from '@/lib/registration/format';
 import { ageOn, categoryLabel, categoryRoster, countStudents, sortCategories, sortStudents } from '@/lib/registration/logic';
 import type { SchoolDashboard, Student, StudentInput } from '@/lib/registration/types';
 import CopyButton from '../CopyButton';
@@ -33,6 +35,51 @@ const TH_CODE = `${cls.th.replace('whitespace-nowrap', '')} hidden xl:table-cell
 const TD_CODE = 'hidden px-2 py-2.5 align-top whitespace-nowrap xl:table-cell';
 const CODE = 'font-mono text-xs text-white';
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The class code card: the code, Copy, "New class code" (after a confirm) and what the code is for. */
+function ClassCodeCard({ code, reload, notify, onError, sessionEnded }: {
+  code: string; reload: () => Promise<SchoolDashboard | null>; notify: (text: string | null) => void;
+  onError: (text: string | null) => void; sessionEnded: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  async function renew() {
+    if (!window.confirm('Make a new class code? The old code stops working at once.')) return;
+    onError(null);
+    notify(null);
+    setBusy(true);
+    const r = await api<{ class_code: string }>('/api/registration/class-code', { method: 'POST', json: {} });
+    setBusy(false);
+    if (!r.ok) {
+      if (r.status === 401) {
+        sessionEnded();
+        return;
+      }
+      onError(r.error);
+      if (r.status === 403) void reload();
+      return;
+    }
+    notify(`New class code: ${formatSimCode(r.data.class_code)}. The old code no longer works.`);
+    void reload();
+  }
+  return (
+    <section aria-labelledby="class-code-title" className={`${cls.card} space-y-2 text-sm text-white/80`}>
+      <h3 id="class-code-title" className="text-base font-semibold text-white">Class code</h3>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="font-mono text-lg text-white select-all">{formatSimCode(code)}</span>
+        <CopyButton text={classCodeMessage(code)} ariaLabel="Copy the class code" />
+        <button type="button" onClick={() => void renew()} disabled={busy} className={cls.btnRow}>New class code</button>
+      </div>
+      <p>
+        Give this code in class to your students who are not registered for the competition. It registers nobody. It opens the
+        starter and intermediate examples of the simulators.
+      </p>
+      <p>
+        Anyone with this code can use the simulators, so do not post it in public. If it leaks, make a new class code: the old
+        one then stops working.
+      </p>
+    </section>
+  );
+}
 
 export default function StudentsTab({ data, reload, notify, startAdding }: {
   data: SchoolDashboard; reload: () => Promise<SchoolDashboard | null>; notify: (text: string | null) => void; startAdding: boolean;
@@ -114,13 +161,19 @@ export default function StudentsTab({ data, reload, notify, startAdding }: {
         </div>
       )}
 
+      {data.class_code !== null && (
+        <ClassCodeCard code={data.class_code} reload={reload} notify={notify} onError={setError} sessionEnded={sessionEnded} />
+      )}
+
       <div className={`${cls.card} space-y-2 text-sm text-white/80`}>
         <p>
           <strong className="text-white">Simulator codes.</strong>
-          {' Each student you add gets a personal code for the simulators of www.makexlebanon.com. Each student you add is also '
-            + 'registered for the MakeX 2027 competition in that category. Give each student only their own code. A student types '
-            + 'the code once on their device. For young children, type it for them once: it stays saved. On a shared tablet, press '
-            + '“Forget this code on this device” in the simulator at the end of the lesson.'}
+          {' Each student you add here is registered for the MakeX 2027 competition in that category and gets a personal code for '
+            + 'the simulators of www.makexlebanon.com. '
+            + (data.class_code !== null ? 'For your other students, use the class code. ' : '')
+            + 'Give each student only their own code. A student types the code once on their device. For young children, type it '
+            + 'for them once: it stays saved. On a shared tablet, press “Forget this code on this device” in the simulator at the '
+            + 'end of the lesson.'}
         </p>
         {data.account.sim_consent_at !== null && (
           <p>We record on which days each code is used, and in which simulator. No time, no score, no device.</p>

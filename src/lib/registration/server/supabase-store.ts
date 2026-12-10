@@ -5,7 +5,7 @@ import type { Account, AccountStatus, Category, Currency, OrgType, Payment, Paym
 import { SIM_CODE_RE, USERNAME_RE, UUID_RE } from '../validate';
 import { DuplicateError, NotSetUpError } from './errors';
 import { supabaseReceipts } from './receipts';
-import type { AccountRecord, PaymentRecord, SessionKind, SessionWithAccount, SimCodeOwner, Store } from './store';
+import type { AccountRecord, ClassCodeOwner, PaymentRecord, SessionKind, SessionWithAccount, SimCodeOwner, Store } from './store';
 
 // Columns read. password_hash and receipt_path are selected only by accounts.byUsername and payments.byId.
 // The simulator columns come from supabase/simulator-signup.sql: a portal deployed before it answers 503 (SQL first).
@@ -15,6 +15,9 @@ const SETTINGS_COLUMNS = 'registration_open, closing_date, reference_date, curre
 const STUDENT_COLUMNS = 'id, account_id, category_id, first_name, last_name, date_of_birth, team_name, parent_phone, created_at, updated_at, sim_code';
 // The simulator check reads only these (design 3.2): never a name, never the code itself back.
 const SIM_OWNER_COLUMNS = 'id, account_id, account:reg_accounts(status, status_changed_at, created_at, sim_fee_stop_on, sim_fee_waived, sim_consent_at)';
+// The class code (supabase/simulator-class-code.sql) is read on its own, never with ACCOUNT_COLUMNS: before that file is
+// run, only these calls fail (NotSetUpError), and the log-in, the dashboards and the check keep working.
+const CLASS_OWNER_COLUMNS = 'id, status, status_changed_at, created_at, sim_fee_stop_on, sim_fee_waived, sim_consent_at';
 const PAYMENT_COLUMNS = 'id, account_id, method, amount_cents, paid_on, reference, receipt_type, status, review_note, reviewed_at, created_at';
 const SESSION_COLUMNS = `token_hash, kind, account_id, expires_at, account:reg_accounts(${ACCOUNT_COLUMNS})`;
 const PAGE = 1000; // rows asked per request; the project's API "Max rows" setting may answer fewer
@@ -109,6 +112,13 @@ function toStudent(r: Row): Student {
     parent_phone: textOrNull(r.parent_phone), created_at: text(r.created_at), updated_at: text(r.updated_at), sim_code: text(r.sim_code),
   };
 }
+/** The account fields the simulator check needs, field by field (never a name). */
+function simAccount(a: Row): SimCodeOwner['account'] {
+  return {
+    status: text(a.status) as AccountStatus, status_changed_at: textOrNull(a.status_changed_at), created_at: text(a.created_at),
+    sim_fee_stop_on: textOrNull(a.sim_fee_stop_on), sim_fee_waived: a.sim_fee_waived === true, sim_consent_at: textOrNull(a.sim_consent_at),
+  };
+}
 function toPayment(r: Row): Payment {
   return {
     id: text(r.id), account_id: text(r.account_id), method: text(r.method) as PaymentMethod, amount_cents: Number(r.amount_cents),
@@ -120,6 +130,13 @@ function toPayment(r: Row): Payment {
 
 /** The store on Supabase, through the service-role client. Writes name their columns (D17); filters are typed builders only. */
 export function supabaseStore(db: SupabaseClient): Store {
+  async function classCodeOf(accountId: string): Promise<string | null> {
+    if (!isUuid(accountId)) return null;
+    const { data, error } = await db.from('reg_accounts').select('sim_class_code').eq('id', accountId).maybeSingle();
+    check(error, 'class code lookup');
+    return data ? textOrNull((data as Row).sim_class_code) : null;
+  }
+
   return {
     accounts: {
       async insert(row, now) {
@@ -328,24 +345,60 @@ export function supabaseStore(db: SupabaseClient): Store {
         const r = data as Row;
         const a = r.account !== null && typeof r.account === 'object' ? (r.account as Row) : null;
         if (!a) return null;
-        const owner: SimCodeOwner = {
-          id: text(r.id), account_id: text(r.account_id),
-          account: {
-            status: text(a.status) as AccountStatus, status_changed_at: textOrNull(a.status_changed_at), created_at: text(a.created_at),
-            sim_fee_stop_on: textOrNull(a.sim_fee_stop_on), sim_fee_waived: a.sim_fee_waived === true, sim_consent_at: textOrNull(a.sim_consent_at),
-          },
-        };
+        const owner: SimCodeOwner = { id: text(r.id), account_id: text(r.account_id), account: simAccount(a) };
         return owner;
       },
     },
 
     simUse: {
       async record(row) {
+        if (row.student_id === null) {
+          // A class row: the unique index reg_sim_use_once_a_day (NULLS NOT DISTINCT) is the arbiter, so a row already
+          // there for the account, game and day is skipped by ON CONFLICT DO NOTHING (no ERROR in the database log).
+          const { error } = await db.from('reg_sim_use').upsert(
+            { student_id: null, account_id: row.account_id, game: row.game, used_on: row.used_on },
+            { onConflict: 'student_id,account_id,game,used_on', ignoreDuplicates: true },
+          );
+          check(error, 'simulator use insert');
+          return;
+        }
         const { error } = await db.from('reg_sim_use').upsert(
           { student_id: row.student_id, account_id: row.account_id, game: row.game, used_on: row.used_on },
           { onConflict: 'student_id,game,used_on', ignoreDuplicates: true },
         );
         check(error, 'simulator use insert');
+      },
+    },
+
+    classCodes: {
+      async list() {
+        const rows = await selectAll((from, to) => db.from('reg_accounts').select('id, sim_class_code', { count: 'exact' })
+          .not('sim_class_code', 'is', null).order('id').range(from, to), 'class code list');
+        return rows.map((r) => ({ account_id: text(r.id), code: text(r.sim_class_code) }));
+      },
+      get: classCodeOf,
+      async setIfEmpty(accountId, code) {
+        if (!isUuid(accountId)) return null;
+        const { data, error } = await db.from('reg_accounts').update({ sim_class_code: code })
+          .eq('id', accountId).is('sim_class_code', null).select('sim_class_code').maybeSingle();
+        check(error, 'class code');
+        if (data) return textOrNull((data as Row).sim_class_code);
+        return classCodeOf(accountId); // a code was there already (or no such account: null)
+      },
+      async replace(accountId, code) {
+        if (!isUuid(accountId)) return null;
+        const { data, error } = await db.from('reg_accounts').update({ sim_class_code: code })
+          .eq('id', accountId).select('sim_class_code').maybeSingle();
+        check(error, 'class code');
+        return data ? textOrNull((data as Row).sim_class_code) : null;
+      },
+      async owner(code) {
+        if (typeof code !== 'string' || !SIM_CODE_RE.test(code)) return null;
+        const { data, error } = await db.from('reg_accounts').select(CLASS_OWNER_COLUMNS).eq('sim_class_code', code).maybeSingle();
+        check(error, 'class code lookup');
+        if (!data) return null;
+        const owner: ClassCodeOwner = { account_id: text((data as Row).id), account: simAccount(data as Row) };
+        return owner;
       },
     },
 

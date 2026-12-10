@@ -4,7 +4,7 @@ import {
   ageOn, ageRangeLabel, birthRange, birthRangeText, categoryLabel, categoryRoster, checkEligibility, computeStatement, countStudents,
   dateFromParts, dateParts, duplicateMessage, findDuplicate, findLookalike, fittingCategories, isIsoDate, normTeamName,
   paymentLookalikes, phoneSearchDigits, registrationWindow, sameStudent, searchMatches, sortCategories, sortStudents, studentKey,
-  toAsciiDigits, todayIn, addDays, simFeeStopOn, simFeeLastDay, SIM_FEE_CENTS, SIM_FEE_START_FLOOR, SIM_FEE_FIRST_STOP,
+  toAsciiDigits, todayIn, addDays, simFeeStopOn, simFeeLastDay, simFeeCentsOf, SIM_FEE_CENTS, SIM_FEE_START_FLOOR, SIM_FEE_FIRST_STOP,
 } from '@/lib/registration/logic';
 import { SEED_CATEGORIES } from '@/lib/registration/seed';
 import type { Account, Category, Payment, Student } from '@/lib/registration/types';
@@ -402,8 +402,33 @@ describe('computeStatement', () => {
   });
   test('no students gives zero lines', () => {
     const s = computeStatement([], cats, []);
-    assert.deepEqual(s, { lines: [], students: 0, due_cents: 0, unpriced_students: 0, unpriced_categories: 0, verified_cents: 0,
-      pending_cents: 0, rejected_cents: 0, balance_cents: 0 });
+    assert.deepEqual(s, { lines: [], students: 0, due_cents: 0, access_cents: 0, unpriced_students: 0, unpriced_categories: 0,
+      verified_cents: 0, pending_cents: 0, rejected_cents: 0, balance_cents: 0 });
+  });
+  // Decision C1: USD 20 per club in all cases, deducted from the registration fees if the club registers students,
+  // otherwise the price of simulator access. So a club pays at least USD 20: the total is never under it.
+  test('the simulator fee is the least a club pays: it is the price of access with no student, and deducted from the fees', () => {
+    const none0 = computeStatement([], cats, [], SIM_FEE_CENTS);
+    assert.deepEqual([none0.due_cents, none0.access_cents, none0.balance_cents, none0.lines.length], [2000, 2000, 2000, 0]);
+    const paid = computeStatement([], cats, [{ amount_cents: 2000, status: 'verified' }], SIM_FEE_CENTS);
+    assert.deepEqual([paid.due_cents, paid.balance_cents], [2000, 0], 'USD 20 paid: nothing left, not overpaid');
+    const fees = computeStatement(regs, cats, [], SIM_FEE_CENTS);
+    assert.deepEqual([fees.due_cents, fees.access_cents], [18000, 0], 'deducted: fees of USD 180 stay USD 180');
+    const small = computeStatement([{ category_id: p50.id }], [{ ...p50, price_cents: 1500 }], [], SIM_FEE_CENTS);
+    assert.deepEqual([small.due_cents, small.access_cents, small.balance_cents], [2000, 500, 2000], 'fees under USD 20: USD 20');
+    const unpriced = computeStatement([{ category_id: none.id }], cats, [], SIM_FEE_CENTS);
+    assert.deepEqual([unpriced.due_cents, unpriced.access_cents], [0, 0], 'registered students without a price: to be announced, as before');
+    assert.equal(computeStatement([], cats, []).due_cents, 0, 'no fee (waived, or not approved): as before');
+  });
+  test('simFeeCentsOf: USD 20 for an approved or suspended account, never when waived', () => {
+    const a = (over: Partial<Pick<Account, 'status' | 'sim_fee_stop_on' | 'sim_fee_waived'>>) =>
+      ({ status: 'approved' as const, sim_fee_stop_on: null, sim_fee_waived: false, ...over });
+    assert.equal(simFeeCentsOf(a({})), 2000);
+    assert.equal(simFeeCentsOf(a({ sim_fee_stop_on: '2026-12-19' })), 2000);
+    assert.equal(simFeeCentsOf(a({ sim_fee_waived: true })), 0);
+    assert.equal(simFeeCentsOf(a({ status: 'pending' })), 0);
+    assert.equal(simFeeCentsOf(a({ status: 'rejected' })), 0);
+    assert.equal(simFeeCentsOf(a({ status: 'suspended', sim_fee_stop_on: '2026-12-19' })), 2000, 'suspended after approval: still owed');
   });
   test('students of an unknown category are ignored', () => {
     assert.equal(computeStatement([{ category_id: uuid(999) }], cats, []).students, 0);

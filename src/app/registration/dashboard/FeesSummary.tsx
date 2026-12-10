@@ -8,9 +8,9 @@
 // organiser asked to keep the price in this tab, so it is the one place where an approved school sees the price of a
 // category before it registers a student there (the Students tab and the student form leave the price out). A school
 // with no student yet sees that list first, above figures that are all at zero (final check, point a).
-import { formatMoney, quotedNote, statementWords } from '@/lib/registration/format';
-import { categoryLabel, countStudents, sortCategories } from '@/lib/registration/logic';
-import type { SchoolDashboard } from '@/lib/registration/types';
+import { SIM_FEE_USE, formatDayLong, formatMoney, quotedNote, statementWords } from '@/lib/registration/format';
+import { categoryLabel, countStudents, simFeeLastDay, sortCategories } from '@/lib/registration/logic';
+import { SIM_FEE_CENTS, type SchoolDashboard } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 import { unansweredRejections } from './OverviewTab';
@@ -42,7 +42,13 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
   const m = s.unpriced_students;
   // The blue notice below says which registrations wait for a price: "Counts only categories with a price. …" under Total
   // to pay would say it a second time (the lead's browser look). "Prices not set yet" under "To be announced" stays.
-  const totalNote = m > 0 && !noPriceYet ? undefined : w.totalNote ?? undefined;
+  // Decision C1: the simulator fee is the least a school or club pays, so the total says when it is that fee (review P1).
+  const totalNote = s.access_cents > 0
+    ? (s.students === 0 ? 'The simulator fee: no student registered yet.' : `At least the simulator fee of ${money(SIM_FEE_CENTS)}.`)
+    : m > 0 && !noPriceYet ? undefined : w.totalNote ?? undefined;
+  // The last day to pay the simulator fee, only while it is to come and the fee is not verified (review P2).
+  const lastDay = simFeeLastDay(data.account, data.window.today);
+  const feeDue = data.window.today <= lastDay && s.verified_cents < SIM_FEE_CENTS;
   const rejected = unansweredRejections(data.payments);
   const note = (rejected[0]?.review_note ?? '').trim();
   const rejectedText = rejected.length === 1
@@ -80,6 +86,13 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
           {/* The key figure, across both columns on a phone: the fifth card would sit alone at half width. */}
           <Stat label={w.leftLabel} value={w.left} note={leftNote === '' ? undefined : leftNote} tone="due" className="col-span-2 sm:col-span-1" />
         </div>
+        {/* Class code per club: the simulator fee is the same for every school or club, whether it registers students or not. */}
+        {!data.account.sim_fee_waived && (
+          <p className="text-sm text-white/70">
+            {`Simulator fee: ${money(SIM_FEE_CENTS)} per school or club in all cases${
+              feeDue ? `, to pay within 7 days of approval, by ${formatDayLong(lastDay)}` : ''}. ${SIM_FEE_USE}`}
+          </p>
+        )}
       </section>
 
       {m > 0 && (
@@ -116,6 +129,14 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
                     <td className={`${cls.tdNum} align-top`}>{l.amount_cents === null ? '—' : money(l.amount_cents)}</td>
                   </tr>
                 ))}
+                {s.access_cents > 0 && (
+                  <tr className={cls.tr}>
+                    <td className={TD_LABEL}>{`Rest of the simulator fee (${money(SIM_FEE_CENTS)} at least)`}</td>
+                    <td className={TD_NUM_WIDE_ONLY} />
+                    <td className={TD_NUM_WIDE_ONLY} />
+                    <td className={`${cls.tdNum} align-top`}>{money(s.access_cents)}</td>
+                  </tr>
+                )}
               </tbody>
               <tfoot className="border-t border-white/10 bg-white/5">
                 <tr>

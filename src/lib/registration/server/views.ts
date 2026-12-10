@@ -1,6 +1,9 @@
 import 'server-only';
-import { categoryLabel, computeStatement, registrationWindow, sortCategories, sortStudents, todayIn } from '../logic';
+import {
+  categoryLabel, computeStatement, registrationWindow, simFeeCentsOf, sortCategories, sortStudents, todayIn, withAccess,
+} from '../logic';
 import type { Account, AdminOverview, Payment, PublicInfo, SchoolDashboard, Settings, Student } from '../types';
+import { classCodeForDashboard, classCodesForOverview } from './class-code';
 import type { Store } from './store';
 
 // What the dashboards and the public pages read (routes 4, 14 and 24), design 4.11.
@@ -24,30 +27,34 @@ function byAccount<T extends { account_id: string }>(rows: T[]): Map<string, T[]
   return out;
 }
 
-/** Route 4. The categories are shown to every status; students, payments and the statement only once approved. */
+/** Route 4. The categories are shown to every status; students, payments, the statement and the class code only once approved. */
 export async function schoolDashboard(store: Store, account: Account, now: Date): Promise<SchoolDashboard> {
   const [settings, list] = await Promise.all([store.settings.get(), store.categories.list()]);
   const windowState = registrationWindow(settings, todayIn(now));
   const categories = sortCategories(list);
   if (account.status !== 'approved') {
-    return { account, window: windowState, settings: withoutPaymentDetails(settings), categories, students: [], payments: [], statement: null };
+    return { account, window: windowState, settings: withoutPaymentDetails(settings), categories, students: [], payments: [], statement: null,
+      class_code: null };
   }
-  const [students, payments] = await Promise.all([
+  const [students, payments, classCode] = await Promise.all([
     store.students.list({ accountId: account.id }),
     store.payments.list({ accountId: account.id }),
+    classCodeForDashboard(store, account),
   ]);
   return {
     account, window: windowState, settings, categories,
     students: sortStudents(students, categories),
     payments,
-    statement: computeStatement(students, categories, payments),
+    statement: computeStatement(students, categories, payments, simFeeCentsOf(account)),
+    class_code: classCode,
   };
 }
 
 /** Route 14: everything, with one statement per school and one row per category. */
 export async function adminOverview(store: Store, now: Date): Promise<AdminOverview> {
-  const [settings, list, accounts, students, payments] = await Promise.all([
+  const [settings, list, accounts, students, payments, classCodes] = await Promise.all([
     store.settings.get(), store.categories.list(), store.accounts.list(), store.students.list(), store.payments.list(),
+    classCodesForOverview(store),
   ]);
   const categories = sortCategories(list);
   const studentsOf = byAccount<Student>(students);
@@ -58,7 +65,8 @@ export async function adminOverview(store: Store, now: Date): Promise<AdminOverv
   const schools = accounts
     .filter((a) => a.status === 'approved' || studentsOf.has(a.id) || paymentsOf.has(a.id))
     .sort(byName)
-    .map((account) => ({ account, statement: computeStatement(studentsOf.get(account.id) ?? [], categories, paymentsOf.get(account.id) ?? []) }));
+    .map((account) => ({ account, statement: computeStatement(studentsOf.get(account.id) ?? [], categories, paymentsOf.get(account.id) ?? [],
+      simFeeCentsOf(account)) }));
   const byCategory = categories.map((category) => {
     const inCategory = students.filter((s) => s.category_id === category.id);
     return {
@@ -68,13 +76,13 @@ export async function adminOverview(store: Store, now: Date): Promise<AdminOverv
     };
   });
   const totals = {
-    ...computeStatement(students, categories, payments),
+    ...withAccess(computeStatement(students, categories, payments), schools.reduce((t, r) => t + r.statement.access_cents, 0)),
     approved_accounts: accounts.filter((a) => a.status === 'approved').length,
     pending_accounts: accounts.filter((a) => a.status === 'pending').length,
   };
   return {
     settings, window: registrationWindow(settings, todayIn(now)), categories, accounts,
-    students: sortStudents(students, categories, accounts), payments, schools, byCategory, totals,
+    students: sortStudents(students, categories, accounts), payments, schools, byCategory, totals, class_codes: classCodes,
   };
 }
 

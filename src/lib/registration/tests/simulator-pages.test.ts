@@ -27,17 +27,18 @@ describe('simulator sign-up, step 1 (design 5.3, 5.4 and 5.6)', () => {
 
   test('club Students tab: the sentence, the registration sentence, and the use sentence only with the agreement', () => {
     const agreed = textOf(clubTab(account(1, { sim_consent_at: '2026-12-10T10:00:00.000Z' })));
-    assert.ok(agreed.includes('Simulator codes. Each student you add gets a personal code for the simulators of www.makexlebanon.com. '
-      + 'Each student you add is also registered for the MakeX 2027 competition in that category. Give each student only their own code. '
+    // Class code per club: a student added here is registered for the competition; the others use the class code.
+    assert.ok(agreed.includes('Simulator codes. Each student you add here is registered for the MakeX 2027 competition in that category and '
+      + 'gets a personal code for the simulators of www.makexlebanon.com. Give each student only their own code. '
       + 'A student types the code once on their device. For young children, type it for them once: it stays saved. On a shared tablet, '
       + 'press “Forget this code on this device” in the simulator at the end of the lesson.'), agreed);
     assert.ok(agreed.includes(USE));
     const notAgreed = textOf(clubTab(account(1, { sim_consent_at: null })));
-    assert.ok(notAgreed.includes('Each student you add is also registered for the MakeX 2027 competition in that category.'));
+    assert.ok(notAgreed.includes('Each student you add here is registered for the MakeX 2027 competition in that category'));
     assert.equal(notAgreed.includes(USE), false);
     // no student yet: the sentence, but no "Copy all codes"
     const empty = clubTab(account(1), []);
-    assert.ok(textOf(empty).includes('Simulator codes. Each student you add gets a personal code'));
+    assert.ok(textOf(empty).includes('Simulator codes. Each student you add here is registered'));
     assert.equal(empty.includes('Copy all codes'), false);
   });
 
@@ -83,9 +84,10 @@ describe('simulator sign-up, step 1 (design 5.3, 5.4 and 5.6)', () => {
     const text = textOf(html);
     const contact = SETTINGS.contact_details.trim();
     const end = contact === '' ? '.' : `: ${contact}`;
-    assert.ok(text.includes('Simulators. After approval, each student you add gets a personal code for the MakeX simulators. The simulator '
-      + `fee is ${SETTINGS.currency} 20.00 per school or club, to pay within 7 days of approval; it is deducted from your registration fees. `
-      + `Class soon? Send us a message with your school or club name and we approve you quickly${textOf(end)}`), text);
+    assert.ok(text.includes('Simulators. After approval, your school or club gets a class code for its students, and each student you register '
+      + `for the competition gets a personal code. The simulator fee is ${SETTINGS.currency} 20.00 per school or club in all cases, to pay `
+      + 'within 7 days of approval. If you register students, it is deducted from your registration fees; if not, it is the price of '
+      + `simulator access. Class soon? Send us a message with your school or club name and we approve you quickly${textOf(end)}`), text);
     assert.ok(text.indexOf('If this number is wrong') < text.indexOf('Simulators. After approval'));
     assert.ok(text.indexOf('Simulators. After approval') < text.indexOf('While you wait'));
     for (const status of ['rejected', 'suspended'] as const) {
@@ -113,9 +115,12 @@ describe('simulator sign-up, step 1 (design 5.3, 5.4 and 5.6)', () => {
   });
 
   test('suspending a club pauses its students\' codes: the organiser\'s confirm, the WhatsApp text and the club\'s screen say so', () => {
+    // Review P5: the class code is paused too; both texts say so, and keep the old words when there is no class code yet.
     assert.equal(suspendConfirm('Test School 1'), 'Suspend Test School 1? They will not be able to see or change their students or send '
-      + "payment receipts until you reactivate the account. Their students' simulator codes stop too.");
-    assert.ok(WA.suspended(account(1)).includes("Your students' simulator codes are paused until the account is active again."));
+      + "payment receipts until you reactivate the account. Their class code and their students' simulator codes stop too.");
+    assert.ok(WA.suspended(account(1)).includes("Your class code and your students' simulator codes are paused until the account is active again."));
+    assert.ok(suspendConfirm('Test School 1', false).endsWith("Their students' simulator codes stop too."));
+    assert.ok(WA.suspended(account(1), false).includes("Your students' simulator codes are paused until the account is active again."));
     const text = textOf(render(h(StatusScreen, { data: schoolDashboard({ account: account(1, { status: 'suspended' }) }),
       onReload: async () => false, onLogout: async () => true, loadError: null, logoutError: null })));
     assert.ok(text.includes("is suspended. Your students' simulator codes are paused until it is active again. Please contact MakeX Lebanon"), text);
@@ -124,7 +129,8 @@ describe('simulator sign-up, step 1 (design 5.3, 5.4 and 5.6)', () => {
   test('approval WhatsApp: the simulator sentence with the fee, the currency and the last day', () => {
     const msg = WA.approved(account(1, { sim_fee_stop_on: '2026-12-19' }), 'https://make-x2026.vercel.app',
       { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, TODAY));
-    assert.ok(msg.endsWith('register your students. Each student you add gets a code for the MakeX simulators. The simulator fee is USD 20.00 '
-      + 'for your school or club, to pay by Friday 18 December 2026; it is deducted from your registration fees.'), msg);
+    assert.ok(msg.endsWith('register your students. Your school or club has a class code for the MakeX simulators, in the Students tab, and '
+      + 'each student you add gets a personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Friday '
+      + '18 December 2026. If you register students, it is deducted from your registration fees; if not, it is the price of simulator access.'), msg);
   });
 });

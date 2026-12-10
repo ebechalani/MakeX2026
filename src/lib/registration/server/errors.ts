@@ -16,6 +16,16 @@ export class NotSetUpError extends Error {
   }
 }
 
+/** NotSetUpError, also from another copy of this module (the demo store is shared through globalThis; see http.ts). */
+export function isNotSetUp(e: unknown): boolean {
+  return e instanceof NotSetUpError || (e instanceof Error && e.name === 'NotSetUpError');
+}
+
+/** DuplicateError, also from another copy of this module. */
+export function isDuplicate(e: unknown): boolean {
+  return e instanceof DuplicateError || (e instanceof Error && e.name === 'DuplicateError');
+}
+
 /**
  * What a log line may say about a failure that does not stop the answer (the simulator fee date, a use row): the class
  * name of our own errors, else the message, which the stores build without a child's data or a code.

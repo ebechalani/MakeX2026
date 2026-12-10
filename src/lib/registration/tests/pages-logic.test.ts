@@ -42,8 +42,9 @@ test('UX 5 and correctness 3: owed and overpaid are summed per school, never net
     [payment(1, 1, { amount_cents: 10000, status: 'verified' }), payment(2, 1, { amount_cents: 4000 }),
       payment(3, 2, { amount_cents: 54000, status: 'verified' }), payment(4, 3, { amount_cents: 2000, status: 'verified' })],
     cats);
-  assert.deepEqual(owedAndOverpaid(data), { owed: 10000, overpaid: 44000 + 2000 });
-  assert.equal(data.totals.balance_cents, 10000 - 46000, 'the netted figure the Summary showed before');
+  // School 3 has no student: its USD 20 is the simulator fee (decision C1, review P1), so it is neither owed nor overpaid.
+  assert.deepEqual(owedAndOverpaid(data), { owed: 10000, overpaid: 44000 });
+  assert.equal(data.totals.balance_cents, 10000 - 44000, 'the netted figure the Summary showed before');
   // A school whose only category has no price yet paid in advance: its row reads "—" (3.7), so it is not "overpaid".
   const advance = adminOverview([account(1), account(4)], [student(1, 1, 'fire-fighter-8-9'), student(4, 4, 'drone')],
     [payment(1, 1, { amount_cents: 4000, status: 'verified' }), payment(5, 4, { amount_cents: 3000, status: 'verified' })], cats);
