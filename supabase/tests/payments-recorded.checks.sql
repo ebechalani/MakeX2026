@@ -58,8 +58,7 @@ END $$;
 
 -- 2. Data: a recorded payment (no receipt, verified) is accepted; without a receipt it can never be pending or rejected;
 --    a path without a type (or a type without a path) is refused; a school's payment still needs a receipt path of the
---    server's form, and still starts as pending; the recorded payment can be deleted, a school's too (the portal only
---    deletes recorded ones).
+--    server's form, and still starts as pending; the recorded payment can be deleted.
 BEGIN;
 DO $$
 DECLARE

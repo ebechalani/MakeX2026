@@ -25,6 +25,7 @@ export function lookalikeLines(p: Payment, data: AdminOverview): string[] {
       const otherOrg = data.accounts.find((a) => a.id === other.account_id)?.org_name ?? 'another school';
       return `Same reference as the payment of ${otherOrg} sent on ${when}.`;
     }
+    if (other.receipt_type === null) return `Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(other.created_at)}.`;
     return `Possible duplicate: same amount and date as the payment sent on ${when}.`;
   });
 }

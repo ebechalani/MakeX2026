@@ -2084,7 +2084,10 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     for (const a of [pending, rejected]) {
       const res = await recordPayment(admin, recordBody(a.id));
       assert.equal(res.status, 400);
-      assert.deepEqual(await bodyOf(res), { error: 'Approve this school or club first: only an approved or suspended account has fees to pay.' });
+      // with field account_id: the window reloads, so the page behind shows the account's status (review finding)
+      assert.deepEqual(await bodyOf(res), {
+        error: 'Approve this school or club first: only an approved or suspended account has fees to pay.', field: 'account_id',
+      });
     }
     assert.deepEqual(await demo().payments.list(), []);
   });
@@ -2150,6 +2153,27 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
       made.push(p.id);
     }
     assert.equal(new Set([...made, id]).size, made.length + 1);
+  });
+
+  test('pressed again while the saved payment cannot be read: 500 (the window says to press again), then the payment, once', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const id = randomUUID();
+    const first = await recorded(admin, s.id, { id });
+    const store = demo();
+    const byId = store.payments.byId;
+    store.payments.byId = async () => { throw new Error('read timed out'); };
+    try {
+      const { value: res, logged } = await quietly(() => recordPayment(admin, recordBody(s.id, { id })));
+      assert.equal(res.status, 500);
+      assert.deepEqual(await bodyOf(res), { error: 'Something went wrong. Please try again.' });
+      assert.ok(logged.some((l) => l.includes('payment record: the payment could not be read after the insert failed')), logged.join('\n'));
+      assert.equal(logged.some((l) => l.includes('read timed out')), false, 'the read error itself is not logged');
+    } finally {
+      store.payments.byId = byId;
+    }
+    assert.deepEqual(await recorded(admin, s.id, { id }), first);
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id), [id]);
   });
 
   test('a recorded payment has no receipt: both receipt links answer 404 with a sentence that says why', async () => {

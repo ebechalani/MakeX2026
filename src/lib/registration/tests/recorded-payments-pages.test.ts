@@ -9,15 +9,15 @@ import { join } from 'node:path';
 import { createElement as h } from 'react';
 import AccountsTab, { simFeeLine } from '@/app/registration/admin/AccountsTab';
 import AdminPaymentsTab, { RECORDED_BY_YOU } from '@/app/registration/admin/PaymentsTab';
-import RecordPaymentModal, { feeLeftCents, newPaymentId, waitingText } from '@/app/registration/admin/RecordPaymentModal';
-import ReviewModal, { paymentMessage } from '@/app/registration/admin/ReviewModal';
+import RecordPaymentModal, { feeLeftCents, keptText, newPaymentId, waitingText } from '@/app/registration/admin/RecordPaymentModal';
+import ReviewModal, { lookalikeLines, paymentMessage } from '@/app/registration/admin/ReviewModal';
 import OverviewTab, { unansweredRejections } from '@/app/registration/dashboard/OverviewTab';
 import SchoolPaymentsTab, { RECORDED_BY_ORGANISER } from '@/app/registration/dashboard/PaymentsTab';
-import { WA } from '@/lib/registration/format';
-import { computeStatement, simFeeCovered } from '@/lib/registration/logic';
+import { WA, formatDateTime } from '@/lib/registration/format';
+import { computeStatement, paymentLookalikes, simFeeCovered } from '@/lib/registration/logic';
 import type { Payment } from '@/lib/registration/types';
 import { UUID_RE } from '@/lib/registration/validate';
-import { T0, TODAY, account, adminOverview, categories, noop, payment, render, resolved, schoolDashboard, student, tagWithId, textOf } from './page-fixtures';
+import { T0, TODAY, account, adminOverview, categories, noop, payment, render, resolved, schoolDashboard, statOf, student, tagWithId, textOf } from './page-fixtures';
 
 const source = (path: string) => readFileSync(join(process.cwd(), path), 'utf8');
 const adminProps = { reload: resolved, notify: noop };
@@ -192,6 +192,20 @@ describe('recorded payments: the "Record a payment" window', () => {
     assert.equal(typeof crypto.randomUUID, 'function');
   });
 
+  test('pressed again after a change: the notice says the first press was kept, with no WhatsApp text (second review)', () => {
+    assert.equal(keptText('Club A', { amount_cents: 20000, method: 'cash', paid_on: '2026-12-10' }, 'USD'),
+      'Your first press had already recorded a payment of USD 200.00 for Club A (Cash, paid on 10 December 2026), so your change was '
+      + 'not saved. If that payment is wrong, remove it in the Payments tab and record it again.');
+    const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
+    assert.ok(code.includes(`    const sent = checked.value;
+    if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
+      || saved.reference !== sent.reference) {
+      notify({ text: keptText(account.org_name, saved, currency) });
+      onClose();
+      return;
+    }`));
+  });
+
   test('the window keeps one id while it is open and sends it, so that a second press never records twice (route 28)', () => {
     const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
     assert.match(code, /const \[paymentId\] = useState\(newPaymentId\);/);
@@ -249,13 +263,14 @@ describe('recorded payments: organiser Payments tab and review window', () => {
     assert.ok(msg);
     assert.equal(msg.text, WA.paymentRecorded(account(1), rec, 'USD', s));
     assert.equal(msg.text, 'Hello Rana Testperson, MakeX Lebanon received your payment of USD 20.00 made on 18 November 2026 (Cash). '
-      + 'It is in the Fees & payments tab of your team portal. Left to pay: USD 0.00. Thank you. MakeX Lebanon');
+      + 'It is in the Fees & payments tab of your team portal. You do not need to send a receipt for it. Left to pay: USD 0.00. Thank you. '
+      + 'MakeX Lebanon');
     const verifiedSent = payment(3, 1, { status: 'verified', reviewed_at: T0 });
     const both = adminOverview([account(1)], [], [verifiedSent]);
     // a suspended club cannot open its tabs until it is reactivated: the text says when it will see the payment
     assert.equal(WA.paymentRecorded(account(1, { status: 'suspended' }), rec, 'USD', s), 'Hello Rana Testperson, MakeX Lebanon received your '
       + 'payment of USD 20.00 made on 18 November 2026 (Cash). You will see it in the Fees & payments tab of your team portal once your '
-      + 'account is active again. Left to pay: USD 0.00. Thank you. MakeX Lebanon');
+      + 'account is active again. You do not need to send a receipt for it. Left to pay: USD 0.00. Thank you. MakeX Lebanon');
     assert.match(paymentMessage(verifiedSent, both)?.text ?? '', /^Hello Rana Testperson, your payment of USD 120.50 made on 18 November 2026 \(OMT\) is verified\. /);
   });
 
@@ -280,44 +295,113 @@ describe('recorded payments: club Fees & payments tab', () => {
     assert.equal(text.split(RECORDED_BY_ORGANISER).length - 1, 2, 'on a phone and in the table');
     assert.equal(html.includes(`/api/registration/payments/${rec.id}/receipt`), false);
     assert.ok(html.includes(`/api/registration/payments/${payment(2, 1).id}/receipt`));
-    assert.equal(data.statement?.verified_cents, 2000);
+    // on the page itself (second review, finding 4): counted as paid, and shown as verified
+    assert.deepEqual(statOf(html, 'Paid (verified)'), { value: 'USD 20.00', note: null });
+    assert.ok(text.includes('Cash received at the training Verified'), text);
   });
 });
 
 describe('recorded payments: the notice of a rejected receipt (Overview and Fees & payments)', () => {
-  // a receipt of USD 120.50, rejected on 21 November
+  // a receipt of USD 120.50 paid on 18 November, sent on 20 November, rejected on 21 November
   const rejected = payment(1, 1, { status: 'rejected', review_note: 'Blurred photo', created_at: '2026-11-20T10:00:00.000Z',
     reviewed_at: '2026-11-21T09:00:00.000Z' });
-  const later = (n: number, amount_cents: number) => recordedPayment(n, 1, { amount_cents, created_at: `2026-11-2${n}T09:00:00.000Z` });
+  // cash that MakeX Lebanon recorded, paid on 22 November (not the date of the receipt)
+  const cash = (n: number, amount_cents: number, created_at = `2026-11-2${n}T09:00:00.000Z`) =>
+    recordedPayment(n, 1, { amount_cents, paid_on: '2026-11-22', created_at });
+  const open = (payments: Payment[]) => unansweredRejections(payments, null).map((p) => p.id);
 
-  test('a smaller payment MakeX Lebanon records after it, such as the simulator fee, leaves it unanswered (review finding)', () => {
-    assert.deepEqual(unansweredRejections([rejected, later(2, 2000)]).map((p) => p.id), [rejected.id]);
-    assert.deepEqual(unansweredRejections([rejected, later(2, 12049)]).map((p) => p.id), [rejected.id]);
+  test('a smaller payment MakeX Lebanon records, such as the simulator fee, leaves it unanswered (review finding)', () => {
+    assert.deepEqual(open([rejected, cash(2, 2000)]), [rejected.id]);
+    assert.deepEqual(open([rejected, cash(2, 12049)]), [rejected.id]);
   });
 
-  test('the club paid that money another way: recorded payments after it of its amount or more answer it', () => {
-    assert.deepEqual(unansweredRejections([rejected, later(2, 12050)]), []);
-    assert.deepEqual(unansweredRejections([rejected, later(2, 20000)]), []);
-    assert.deepEqual(unansweredRejections([rejected, later(2, 2000), later(3, 10050)]), [], 'in two payments');
-    // recorded before the rejection: they do not count
-    const before = recordedPayment(4, 1, { amount_cents: 12050, created_at: '2026-11-21T08:00:00.000Z' });
-    assert.deepEqual(unansweredRejections([rejected, before]).map((p) => p.id), [rejected.id]);
-    assert.deepEqual(unansweredRejections([rejected, before, later(2, 2000)]).map((p) => p.id), [rejected.id]);
+  test('the club paid that money another way: payments recorded after the receipt was sent that reach its amount answer it', () => {
+    assert.deepEqual(open([rejected, cash(2, 12050)]), []);
+    assert.deepEqual(open([rejected, cash(2, 20000)]), []);
+    assert.deepEqual(open([rejected, cash(2, 2000), cash(3, 10050)]), [], 'in two payments');
+    // in either order: the cash recorded first, the receipt rejected afterwards (second review, finding 0)
+    assert.deepEqual(open([rejected, cash(4, 12050, '2026-11-20T11:00:00.000Z')]), []);
+    // "Change decision" on the rejection later moves reviewed_at: still answered
+    assert.deepEqual(open([{ ...rejected, reviewed_at: '2026-11-25T09:00:00.000Z' }, cash(2, 12050)]), []);
+    // recorded before the receipt was sent, on another date: not that money
+    assert.deepEqual(open([rejected, cash(5, 12050, '2026-11-19T09:00:00.000Z')]), [rejected.id]);
+  });
+
+  test('a copy of money MakeX Lebanon recorded (same amount and date), rejected, is not asked for again', () => {
+    const copy = payment(6, 1, { status: 'rejected', review_note: 'Already recorded: paid in cash', amount_cents: 2000,
+      paid_on: '2026-11-22', created_at: '2026-11-23T10:00:00.000Z', reviewed_at: '2026-11-23T11:00:00.000Z' });
+    assert.deepEqual(open([cash(2, 2000), copy]), []);
+    assert.deepEqual(open([cash(2, 2000), { ...copy, paid_on: '2026-11-21' }]), [copy.id], 'another date');
   });
 
   test('a receipt the club sends after it answers it, whatever its amount; two rejections are answered one by one', () => {
-    assert.deepEqual(unansweredRejections([rejected, later(2, 2000), payment(3, 1, { amount_cents: 100, created_at: '2026-11-23T09:00:00.000Z' })]), []);
-    const small = payment(5, 1, { status: 'rejected', amount_cents: 2000, created_at: '2026-11-20T11:00:00.000Z', reviewed_at: '2026-11-21T09:30:00.000Z' });
-    assert.deepEqual(unansweredRejections([rejected, small, later(2, 2000)]).map((p) => p.id), [rejected.id]);
+    assert.deepEqual(open([rejected, cash(2, 2000), payment(3, 1, { amount_cents: 100, created_at: '2026-11-23T09:00:00.000Z' })]), []);
+    const small = payment(5, 1, { status: 'rejected', amount_cents: 2000, created_at: '2026-11-20T11:00:00.000Z',
+      reviewed_at: '2026-11-21T09:30:00.000Z' });
+    assert.deepEqual(open([rejected, small, cash(2, 2000)]), [rejected.id]);
   });
 
-  test('the club sees the notice on its Overview and in Fees & payments until it is answered', () => {
-    for (const [payments, shown] of [[[rejected, later(2, 2000)], true], [[rejected, later(2, 12050)], false]] as const) {
-      const data = schoolDashboard({ payments: [...payments] });
+  test('nothing left to pay and every price set: no rejected receipt is asked for again (second review, finding 0)', () => {
+    const s = (balance_cents: number, unpriced_students = 0) => ({ ...computeStatement([], categories(), [], 2000), balance_cents, unpriced_students });
+    assert.deepEqual(unansweredRejections([rejected], s(0)), []);
+    assert.deepEqual(unansweredRejections([rejected], s(-500)), [], 'overpaid');
+    assert.deepEqual(unansweredRejections([rejected], s(1)).map((p) => p.id), [rejected.id]);
+    assert.deepEqual(unansweredRejections([rejected], s(0, 1)).map((p) => p.id), [rejected.id], 'a registration still without its price');
+  });
+
+  test('the club sees the notice on its Overview and in Fees & payments, and the hint under Your payments, until it is answered', () => {
+    const cats = categories({ 'fire-fighter-8-9': 5000 }); // three students at USD 50: USD 150 to pay
+    const students = [1, 2, 3].map((n) => student(n, 1, 'fire-fighter-8-9'));
+    const HINT = 'A rejected payment is not counted. Read the note, then send the receipt again with the right details.';
+    const cases: [Payment[], boolean][] = [
+      [[rejected], true],
+      [[rejected, cash(2, 2000)], true], // USD 130 left: the simulator fee is not that money
+      [[rejected, cash(2, 12050)], false], // that money, paid in cash
+    ];
+    for (const [payments, shown] of cases) {
+      const data = schoolDashboard({ cats, students, payments });
       const overview = textOf(render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop })));
       assert.equal(overview.includes('Your payment receipt was rejected: "Blurred photo".'), shown, overview);
       const fees = textOf(render(h(SchoolPaymentsTab, { data, reload: async () => null, notify: noop })));
       assert.equal(fees.includes('Your payment of USD 120.50 was rejected: "Blurred photo". Send the receipt again below.'), shown);
+      assert.equal(fees.includes(HINT), shown, 'the hint follows the notice (second review, finding 2)');
     }
+    // no student: the simulator fee only, paid in cash, so nothing is left to pay
+    const paid = schoolDashboard({ payments: [rejected, cash(2, 2000)] });
+    assert.equal(paid.statement?.balance_cents, 0);
+    assert.equal(textOf(render(h(OverviewTab, { data: paid, onAddFirst: noop, onShowPayments: noop }))).includes('was rejected'), false);
+    const paidFees = textOf(render(h(SchoolPaymentsTab, { data: paid, reload: async () => null, notify: noop })));
+    assert.equal(paidFees.includes('was rejected'), false);
+    assert.equal(paidFees.includes(HINT), false);
+  });
+
+  test('the cash hint of the form says that a payment recorded by MakeX Lebanon needs no receipt', () => {
+    const code = source('src/app/registration/dashboard/PaymentsTab.tsx');
+    assert.ok(code.includes(`cashHint: 'For cash, upload a photo of the receipt MakeX Lebanon gave you. A payment that Your payments shows as '
+    + '"Recorded by MakeX Lebanon" needs no receipt.',`));
+    assert.match(code, /hint=\{method === 'cash' \? S\.cashHint : /);
+  });
+});
+
+describe('recorded payments: duplicates in the review window (second review, finding 1)', () => {
+  test('a receipt with the amount and date of a payment you recorded is a possible duplicate, whatever the references', () => {
+    const rec = recordedPayment(1, 1, { paid_on: '2026-11-22', created_at: '2026-11-22T12:00:00.000Z' });
+    const copy = payment(2, 1, { method: 'cash', amount_cents: 2000, paid_on: '2026-11-22', reference: 'R-0042' });
+    const data = adminOverview([account(1)], [], [rec, copy]);
+    assert.deepEqual(paymentLookalikes(copy, data.payments).map((l) => [l.kind, l.other.id]), [['same_amount_date', rec.id]]);
+    assert.deepEqual(lookalikeLines(copy, data),
+      [`Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(rec.created_at)}.`]);
+    assert.deepEqual(lookalikeLines(rec, data), [`Possible duplicate: same amount and date as the payment sent on ${formatDateTime(copy.created_at)} (Not verified yet).`]);
+    assert.deepEqual(paymentLookalikes({ ...copy, paid_on: '2026-11-21' }, data.payments), [], 'another date');
+    assert.deepEqual(paymentLookalikes({ ...copy, amount_cents: 2500 }, data.payments), [], 'another amount');
+  });
+
+  test('the note of a recorded payment is never compared as a reference, also across clubs', () => {
+    const rec = recordedPayment(1, 1, { reference: 'Cash' });
+    const other = payment(2, 2, { reference: 'cash', amount_cents: 5000 });
+    assert.deepEqual(paymentLookalikes(other, [rec, other]), []);
+    // two payments that clubs sent with one reference: still flagged
+    const twin = payment(3, 1, { reference: 'CASH', amount_cents: 7000 });
+    assert.deepEqual(paymentLookalikes(other, [rec, other, twin]).map((l) => [l.kind, l.other.id]), [['same_reference', twin.id]]);
   });
 });

@@ -240,7 +240,7 @@ export const WA = {
     const where = a.status === 'approved' ? 'It is in the Fees & payments tab of your team portal.'
       : 'You will see it in the Fees & payments tab of your team portal once your account is active again.';
     return `Hello ${a.contact_name}, MakeX Lebanon received your payment of ${formatMoney(p.amount_cents, currency)} made on `
-      + `${formatDate(p.paid_on)} (${PAYMENT_METHOD_LABELS[p.method]}). ${where} `
+      + `${formatDate(p.paid_on)} (${PAYMENT_METHOD_LABELS[p.method]}). ${where} You do not need to send a receipt for it. `
       + `Left to pay: ${statementWords(s, currency).leftShort}. Thank you. MakeX Lebanon`;
   },
   paymentRejected(a: Account, p: Payment, currency: string): string {

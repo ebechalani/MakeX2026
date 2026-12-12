@@ -7,7 +7,7 @@
 // The window makes the payment's id once when it opens, so that pressing the button again after a lost answer gives back
 // the payment already saved (route 28), never a second one.
 import { useState, type FormEvent } from 'react';
-import { WA, formatMoney, statementWords } from '@/lib/registration/format';
+import { WA, formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { simFeeCentsOf, simFeeCovered } from '@/lib/registration/logic';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, SIM_FEE_CENTS } from '@/lib/registration/types';
 import type { Account, Payment, PaymentMethod } from '@/lib/registration/types';
@@ -42,6 +42,13 @@ export function waitingText(org: string, waiting: number, pendingCents: number, 
   const money = formatMoney(pendingCents, currency);
   return `${waiting === 1 ? `A receipt of ${money} that ${org} sent is` : `${waiting} receipts (${money} in all) that ${org} sent are`} `
     + 'waiting in the Payments tab. If this is the same money, verify it there instead of recording it here.';
+}
+
+/** The notice when a second press found the payment of the first press saved with other values. */
+export function keptText(org: string, saved: Pick<Payment, 'amount_cents' | 'method' | 'paid_on'>, currency: string): string {
+  return `Your first press had already recorded a payment of ${formatMoney(saved.amount_cents, currency)} for ${org} `
+    + `(${PAYMENT_METHOD_LABELS[saved.method]}, paid on ${formatDate(saved.paid_on)}), so your change was not saved. If that `
+    + 'payment is wrong, remove it in the Payments tab and record it again.';
 }
 
 export default function RecordPaymentModal({ account, data, reload, notify, onClose }: AdminTabProps & {
@@ -111,6 +118,16 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
     const fresh = await reload();
     const row = fresh?.schools.find((x) => x.account.id === account.id);
     const latest = row?.account ?? account;
+    // The first press was saved, its answer was lost, and a field was changed before this press: the payment keeps the
+    // values of the first press. Said plainly, with no WhatsApp text, so that a wrong payment is removed before the club
+    // hears of it.
+    const sent = checked.value;
+    if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
+      || saved.reference !== sent.reference) {
+      notify({ text: keptText(account.org_name, saved, currency) });
+      onClose();
+      return;
+    }
     const nowPaid = feeLeftAtOpen > 0 && row !== undefined && simFeeCovered(latest, row.statement.verified_cents);
     const paused = latest.status === 'suspended' ? ' Their account is still suspended: press Reactivate to open it again.' : '';
     notify({

@@ -16,8 +16,8 @@ import { UUID_RE, validatePaymentFields } from '@/lib/registration/validate';
 // the organiser's totals and the simulator fee. Only for an approved or suspended account, the ones that owe the fee.
 // `id` is made by the record window, once each time it opens: when the answer is lost (a dropped connection) and the
 // organiser presses the button again, the same id comes back and the payment already saved is answered, never a second
-// one. An id that is not a UUID is ignored (a new one is made); the id of any other payment answers 409 and changes
-// nothing. Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not run answers 503
+// one, with the values of the first press (the window says when they differ from what it sent). An id that is not a UUID
+// is ignored (a new one is made); the id of any other payment answers 409 and changes nothing. Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not run answers 503
 // with the file to run; the rest of the portal works as before.
 
 const S = {
@@ -43,7 +43,8 @@ export async function POST(req: NextRequest) {
       { method: body.method, amount: body.amount, paid_on: body.paid_on, reference: body.reference },
       { today: todayIn(now) },
     ));
-    if (account.status !== 'approved' && account.status !== 'suspended') throw new HttpError(400, S.status);
+    // field account_id: the window reloads, so the page behind shows the account's new status
+    if (account.status !== 'approved' && account.status !== 'suspended') throw new HttpError(400, S.status, { field: 'account_id' });
     const id = typeof body.id === 'string' && UUID_RE.test(body.id) ? body.id : randomUUID();
     let payment: Payment;
     try {
@@ -55,8 +56,10 @@ export async function POST(req: NextRequest) {
       if (isNotSetUp(e)) throw new HttpError(503, S.notReady); // fail() logs this sentence; nothing was saved
       // The same id again (the window sent it before, and the answer was lost), or a timeout after the row was saved: a
       // payment of this account without a receipt is answered as saved, never twice. Any other row keeps the error (409).
-      const saved = await store.payments.byId(id).catch(() => null);
-      if (!saved || saved.account_id !== account.id || saved.receipt_path !== null) throw e;
+      // When that row cannot be read either, saved or not is unknown: 500, so that the window says to press again.
+      const saved = await store.payments.byId(id).catch(() => undefined);
+      if (saved === undefined) throw new Error('payment record: the payment could not be read after the insert failed');
+      if (saved === null || saved.account_id !== account.id || saved.receipt_path !== null) throw e;
       payment = {
         id: saved.id, account_id: saved.account_id, method: saved.method, amount_cents: saved.amount_cents, paid_on: saved.paid_on,
         reference: saved.reference, receipt_type: saved.receipt_type, status: saved.status, review_note: saved.review_note,
