@@ -47,7 +47,8 @@ export interface Student {
 }
 export interface Payment {
   id: string; account_id: string; method: PaymentMethod; amount_cents: number; paid_on: string; reference: string;
-  receipt_type: ReceiptType; status: PaymentStatus; review_note: string | null; reviewed_at: string | null; created_at: string;
+  receipt_type: ReceiptType | null;  // null: recorded by the organiser (paid outside the portal), no receipt, always verified
+  status: PaymentStatus; review_note: string | null; reviewed_at: string | null; created_at: string;
 }
 export type StudentFields = Pick<Student, 'category_id' | 'first_name' | 'last_name' | 'date_of_birth' | 'team_name' | 'parent_phone'>;
 export type CategoryPatch = Pick<Category, 'name' | 'min_age' | 'max_age' | 'price_cents' | 'active' | 'sort_order'>;
@@ -96,4 +97,6 @@ export interface SettingsInput {
 export interface AdminConfirm { admin_password: string }             // routes 15 and 18 (D16)
 export interface AccountStatusInput { status: 'approved' | 'rejected' | 'suspended' }
 export interface ReviewInput { status: 'verified' | 'rejected'; note: string }
+/** A payment the organiser records for a school or club that paid outside the portal (route 28): no receipt. */
+export interface RecordPaymentInput { account_id: string; method: string; amount: string; paid_on: string; reference: string }
 export interface ApiError { error: string; field?: string }

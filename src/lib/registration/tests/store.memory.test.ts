@@ -208,3 +208,34 @@ describe('memory store: class codes (simulator-class-code.sql)', () => {
     assert.equal(store.simUseRows().length, 0);
   });
 });
+
+describe('memory store: payments received outside the portal (payments-recorded.sql)', () => {
+  const recorded = (accountId: string, p: Record<string, unknown> = {}) => ({ id: randomUUID(), account_id: accountId, method: 'cash' as const,
+    amount_cents: 2000, paid_on: '2026-12-12', reference: '', ...p });
+
+  test('rows that Postgres would refuse are refused; a recorded payment can never be rejected or pending', async () => {
+    const store = memoryStore();
+    const a = await store.accounts.insert(account('school1'), T0);
+    await assert.rejects(store.payments.record(recorded(a.id, { amount_cents: 0 }), T0), /check constraint/);
+    await assert.rejects(store.payments.record(recorded(a.id, { paid_on: '2025-12-31' }), T0), /check constraint/);
+    await assert.rejects(store.payments.record(recorded(a.id, { method: 'card' }) as never, T0), /check constraint/);
+    await assert.rejects(store.payments.record(recorded(a.id, { reference: 'x'.repeat(101) }), T0), /check constraint/);
+    await assert.rejects(store.payments.record(recorded(randomUUID()), T0), /foreign key/);
+    const p = await store.payments.record(recorded(a.id), T0);
+    await assert.rejects(store.payments.record(recorded(a.id, { id: p.id }), T0), DuplicateError);
+    await assert.rejects(store.payments.review(p.id, 'rejected', 'Recorded by mistake', T0), /reg_payments_recorded/);
+    assert.equal((await store.payments.byId(p.id))?.status, 'verified');
+  });
+
+  test('recordedPayments: false is a database where the file was not run: record is NotSetUpError; the rest works as before', async () => {
+    const store = memoryStore({ recordedPayments: false });
+    const a = await store.accounts.insert(account('school1'), T0);
+    await assert.rejects(store.payments.record(recorded(a.id), T0), NotSetUpError);
+    assert.deepEqual(await store.payments.list(), []);
+    const id = randomUUID();
+    const p = await store.payments.insert({ id, account_id: a.id, method: 'omt', amount_cents: 2000, paid_on: '2026-12-12', reference: '',
+      receipt_path: `${a.id}/${id}/${randomUUID()}.pdf`, receipt_type: 'application/pdf' }, T0);
+    assert.equal((await store.payments.review(p.id, 'verified', null, T0))?.status, 'verified');
+    assert.equal(await store.payments.removeRecorded(p.id), false);
+  });
+});

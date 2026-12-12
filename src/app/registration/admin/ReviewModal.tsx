@@ -29,14 +29,18 @@ export function lookalikeLines(p: Payment, data: AdminOverview): string[] {
   });
 }
 
-/** The WhatsApp text of a reviewed payment: verified with the school's current statement, or rejected with its note. */
+/**
+ * The WhatsApp text of a reviewed payment: verified with the school's current statement, or rejected with its note. A
+ * payment the organiser recorded (no receipt) gets the words of a payment received.
+ */
 export function paymentMessage(p: Payment, data: AdminOverview): { phone: string; text: string } | null {
   const a = data.accounts.find((x) => x.id === p.account_id);
   if (!a || p.status === 'pending') return null;
   const currency = data.settings.currency;
   if (p.status === 'rejected') return { phone: a.phone, text: WA.paymentRejected(a, p, currency) };
   const statement = data.schools.find((s) => s.account.id === p.account_id)?.statement;
-  return statement ? { phone: a.phone, text: WA.paymentVerified(a, p, currency, statement) } : null;
+  if (!statement) return null;
+  return { phone: a.phone, text: p.receipt_type === null ? WA.paymentRecorded(a, p, currency, statement) : WA.paymentVerified(a, p, currency, statement) };
 }
 
 /**
@@ -93,6 +97,7 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
   const href = receiptHref(payment.id);
   const warnings = lookalikeLines(payment, data);
   const wasPending = payment.status === 'pending';
+  const recorded = payment.receipt_type === null; // recorded by the organiser: no receipt, no decision (removed in the table)
 
   /** The note's error, with the focus on the note: the buttons stay in view at the bottom, the note may be scrolled away. */
   function showNoteError(text: string) {
@@ -162,7 +167,11 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
 
         <div className="grid gap-5 md:grid-cols-2">
           <div className="min-w-0">
-            {payment.receipt_type === 'application/pdf' ? (
+            {recorded ? (
+              <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/70">
+                No receipt: you recorded this payment (paid outside the portal). It counts as verified.
+              </p>
+            ) : payment.receipt_type === 'application/pdf' ? (
               <a href={href} target="_blank" rel="noopener noreferrer" className={`${cls.btnSecondary} inline-block`}>Open the PDF</a>
             ) : (
               <>
@@ -222,13 +231,17 @@ export default function ReviewModal({ data, paymentId, previous, reload, notify,
         <div className="sticky -bottom-6 z-10 -mx-6 space-y-2 border-t border-white/10 bg-[#0f1629] px-6 py-3">
           {formError && <Notice tone="error">{formError}</Notice>}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" disabled={busy !== null} onClick={() => void decide('verified')} className={cls.btnApprove}>
-              {busy === 'verified' ? 'Saving…' : 'Verify payment'}
-            </button>
-            <button type="button" disabled={busy !== null} onClick={() => void decide('rejected')} className={cls.btnDanger}>
-              {busy === 'rejected' ? 'Saving…' : 'Reject payment'}
-            </button>
-            <button type="button" onClick={onClose} className={`${cls.btnSecondary} ml-auto`}>Cancel</button>
+            {!recorded && (
+              <>
+                <button type="button" disabled={busy !== null} onClick={() => void decide('verified')} className={cls.btnApprove}>
+                  {busy === 'verified' ? 'Saving…' : 'Verify payment'}
+                </button>
+                <button type="button" disabled={busy !== null} onClick={() => void decide('rejected')} className={cls.btnDanger}>
+                  {busy === 'rejected' ? 'Saving…' : 'Reject payment'}
+                </button>
+              </>
+            )}
+            <button type="button" onClick={onClose} className={`${cls.btnSecondary} ml-auto`}>{recorded ? 'Close' : 'Cancel'}</button>
           </div>
         </div>
       </div>

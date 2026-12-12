@@ -487,3 +487,64 @@ describe('supabase store: class codes (simulator-class-code.sql)', () => {
     await assert.rejects(s2.simUse.record({ student_id: null, account_id: ACC, game: 'fire-chief', used_on: '2026-12-10' }));
   });
 });
+
+describe('supabase store: payments received outside the portal (payments-recorded.sql)', () => {
+  test('record: one insert with no receipt, verified, reviewed and created now; extra keys are never written', async () => {
+    const id = randomUUID();
+    const answer = paymentJson({ id, method: 'cash', amount_cents: 2000, paid_on: '2026-12-12', reference: '', receipt_type: null,
+      status: 'verified', reviewed_at: ISO, created_at: ISO });
+    const { store, calls } = fake((c) => (c.path === '/rest/v1/reg_payments' && c.method === 'POST' ? json(answer, 201) : undefined));
+    const row = { id, account_id: ACC, method: 'cash' as const, amount_cents: 2000, paid_on: '2026-12-12', reference: '' };
+    const p = await store.payments.record(row, NOW);
+    await store.payments.record({ ...row, status: 'pending', receipt_path: 'a/b/c.pdf', receipt_type: 'application/pdf', review_note: 'x' } as never, NOW);
+    for (const c of calls) {
+      assert.equal(c.method, 'POST');
+      assert.deepEqual(c.body, { id, account_id: ACC, method: 'cash', amount_cents: 2000, paid_on: '2026-12-12', reference: '',
+        receipt_path: null, receipt_type: null, status: 'verified', reviewed_at: ISO, created_at: ISO });
+      assert.equal(c.params.get('select')?.includes('receipt_path'), false, 'the answer never carries a receipt path');
+      // one row back as an object (.single()), with the row in the answer (return=representation)
+      assert.equal(c.headers.get('accept'), 'application/vnd.pgrst.object+json');
+      assert.match(c.headers.get('prefer') ?? '', /return=representation/);
+    }
+    assert.equal(calls.length, 2);
+    assert.equal(p.receipt_type, null, 'an empty receipt type stays empty (it is not the text "null")');
+    assert.equal(p.status, 'verified');
+  });
+  test('record before the file was run: 23502 (the receipt columns are NOT NULL) → NotSetUpError; another error stays an error', async () => {
+    const { store } = fake(() => json({ code: '23502', message: 'null value in column "receipt_path" of relation "reg_payments" violates not-null constraint',
+      details: 'Failing row contains (Ali, 2000)', hint: null }, 400));
+    const row = { id: randomUUID(), account_id: ACC, method: 'cash' as const, amount_cents: 2000, paid_on: '2026-12-12', reference: '' };
+    const err = await store.payments.record(row, NOW).catch((e: unknown) => e);
+    assert.ok(err instanceof NotSetUpError);
+    assert.equal(err.message.includes('Failing row'), false);
+    const { store: s2 } = fake(() => json({ code: '23514', message: 'new row violates check constraint "reg_payments_recorded"', details: 'x', hint: null }, 400));
+    const err2 = await s2.payments.record(row, NOW).catch((e: unknown) => e);
+    assert.ok(err2 instanceof Error);
+    assert.equal(err2 instanceof NotSetUpError, false);
+  });
+  test('byId and list read an empty receipt as null', async () => {
+    const id = randomUUID();
+    const { store } = fake((c) => (c.path === '/rest/v1/reg_payments'
+      ? json([{ ...paymentJson({ id, receipt_type: null, status: 'verified', reviewed_at: ISO }), receipt_path: null }])
+      : undefined));
+    const rec = await store.payments.byId(id);
+    assert.equal(rec?.receipt_path, null);
+    assert.equal(rec?.receipt_type, null);
+    assert.equal((await store.payments.list())[0].receipt_type, null);
+  });
+  test('removeRecorded: one DELETE for this id and an empty receipt path only; reports whether a row matched; a malformed id is never sent', async () => {
+    let rows: unknown[] = [{ id: ACC }];
+    const { store, calls } = fake((c) => (c.method === 'DELETE' ? json(rows) : undefined));
+    assert.equal(await store.payments.removeRecorded(ACC), true);
+    assert.equal(calls[0].path, '/rest/v1/reg_payments');
+    assert.equal(calls[0].params.get('id'), `eq.${ACC}`);
+    assert.equal(calls[0].params.get('receipt_path'), 'is.null');
+    // the deleted rows come back (without them PostgREST answers 204 and every removal would read as "not found")
+    assert.equal(calls[0].params.get('select'), 'id');
+    assert.match(calls[0].headers.get('prefer') ?? '', /return=representation/);
+    rows = [];
+    assert.equal(await store.payments.removeRecorded(ACC), false);
+    assert.equal(await store.payments.removeRecorded('abc'), false);
+    assert.equal(calls.length, 2);
+  });
+});

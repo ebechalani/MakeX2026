@@ -6,7 +6,7 @@ import { CURRENCIES, PAYMENT_METHODS, RECEIPT_TYPES } from '../types';
 import type { Account, Category, Payment, ReceiptType, Settings, Student } from '../types';
 import { EMAIL_RE, SIM_CODE_RE, SIM_GAME_RE, USERNAME_RE, UUID_RE } from '../validate';
 import { DuplicateError, NotSetUpError } from './errors';
-import type { AccountRecord, AttemptScope, PaymentRecord, SessionWithAccount, SimUseRow, Store } from './store';
+import type { AccountRecord, AttemptScope, PaymentRecord, RecordedPayment, SessionWithAccount, SimUseRow, Store } from './store';
 
 export type MemoryStore = Store & {
   files: Map<string, { bytes: Buffer; type: ReceiptType }>;
@@ -19,8 +19,10 @@ export type MemoryStore = Store & {
  * simCode (tests only): replaces the column default of reg_students.sim_code, to make a code clash happen on purpose.
  * classCodes (default true): false is a database where supabase/simulator-class-code.sql was not run (no class code
  * column: every classCodes call is NotSetUpError, and a use row without a student is refused as by NOT NULL).
+ * recordedPayments (default true): false is a database where supabase/payments-recorded.sql was not run (the receipt
+ * columns are NOT NULL: payments.record is NotSetUpError, as the Supabase store maps that refusal).
  */
-export interface MemoryStoreOptions { seed?: boolean; simCode?: () => string; classCodes?: boolean }
+export interface MemoryStoreOptions { seed?: boolean; simCode?: () => string; classCodes?: boolean; recordedPayments?: boolean }
 
 // Stored rows: the table columns the store keeps (dates as ISO strings).
 type AccountRow = AccountRecord & { updated_at: string; sim_class_code: string | null };
@@ -102,6 +104,7 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
   const links = new Map<string, { path: string; expires: number }>();
   const simUse = new Map<string, SimUseRow>();                       // key: student (or class and account), game, day
   const classCodesOn = options.classCodes !== false;
+  const recordedOn = options.recordedPayments !== false;
   let settings: Settings | null = null;
 
   /** The column default of reg_students.sim_code: 8 characters of the 31, from the strong generator. */
@@ -171,6 +174,9 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
   function checkPaymentReview(r: PaymentRecord, what: string): void {
     wellFormed(what, r.review_note);
     constraint((r.status === 'pending') === (r.reviewed_at === null), what, 'reg_payments_reviewed');
+    // supabase/payments-recorded.sql: both receipt columns or neither; a payment without a receipt is always verified.
+    constraint((r.receipt_path === null) === (r.receipt_type === null) && (r.receipt_path !== null || r.status === 'verified'),
+      what, 'reg_payments_recorded');
     constraint(r.status !== 'rejected' || (r.review_note ?? '').replace(/^ +| +$/g, '').length > 0, what, 'reg_payments_reject_note');
     constraint(r.review_note === null || charLen(r.review_note) <= 500, what, 'reg_payments_review_note_check');
   }
@@ -520,6 +526,34 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
         checkPaymentReview(next, 'payment review');
         payments.set(id, next);
         return publicPayment(next);
+      },
+      async record(row: RecordedPayment, now) {
+        const what = 'payment record';
+        // Before supabase/payments-recorded.sql the receipt columns are NOT NULL (23502, which the Supabase store maps).
+        if (!recordedOn) throw new NotSetUpError(`${what}: null value in column "receipt_path" violates not-null constraint`);
+        wellFormed(what, row.reference);
+        constraint(typeof row.id === 'string' && UUID_RE.test(row.id), what, 'reg_payments_id_uuid');
+        foreignKey(accounts.has(row.account_id), what, 'reg_payments_account_id_fkey');
+        constraint(PAYMENT_METHODS.includes(row.method), what, 'reg_payments_method_check');
+        constraint(intIn(row.amount_cents, 1, 100_000_000), what, 'reg_payments_amount_cents_check');
+        constraint(isDate(row.paid_on) && row.paid_on >= '2026-01-01', what, 'reg_payments_paid_on_check');
+        constraint(charLen(row.reference) >= 0 && charLen(row.reference) <= 100, what, 'reg_payments_reference_check');
+        if (payments.has(row.id)) throw new DuplicateError(`${what}: duplicate key value violates unique constraint "reg_payments_pkey"`);
+        const at = now.toISOString();
+        const rec: PaymentRecord = {
+          id: row.id, account_id: row.account_id, method: row.method, amount_cents: row.amount_cents, paid_on: row.paid_on,
+          reference: row.reference, receipt_path: null, receipt_type: null, status: 'verified', review_note: null, reviewed_at: at,
+          created_at: at,
+        };
+        checkPaymentReview(rec, what);
+        payments.set(rec.id, rec);
+        return publicPayment(rec);
+      },
+      async removeRecorded(id) {
+        const r = payments.get(id);
+        if (!r || r.receipt_path !== null) return false;
+        payments.delete(id);
+        return true;
       },
     },
 

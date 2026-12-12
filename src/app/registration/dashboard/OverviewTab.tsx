@@ -2,7 +2,7 @@
 
 // The school's first screen: how many students, categories and teams it registered, then its students by category with
 // their teams. No money here: the organiser asked for a first screen about the students, with the fees in their own tab
-// (Fees & payments, FeesSummary.tsx). A rejected payment that no later receipt answered is shown first, with its note,
+// (Fees & payments, FeesSummary.tsx). A rejected payment that nothing answered since is shown first, with its note,
 // because the school must send the receipt again (UX review 1b). With no student yet, the way to add one comes first.
 import { quotedNote } from '@/lib/registration/format';
 import { categoryRoster, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
@@ -37,10 +37,19 @@ const TEAMS = 'mt-0.5 text-xs text-white/60 wrap-anywhere';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** Rejected payments sent before any later receipt: once the school sends a receipt after the rejection, it is answered. */
+/**
+ * Rejected payments that nothing answered since. A rejection is answered once the school sends a receipt after it, or once
+ * the payments MakeX Lebanon recorded after it (paid outside the portal, without a receipt) add up to its amount or more:
+ * the school paid that money another way, so it has nothing to send again. A smaller recorded payment, such as the
+ * simulator fee next to a rejected receipt for the students, leaves it unanswered.
+ */
 export function unansweredRejections(payments: Payment[]): Payment[] {
-  return payments.filter((p) => p.status === 'rejected'
-    && !payments.some((q) => q.id !== p.id && q.created_at > (p.reviewed_at ?? p.created_at)));
+  return payments.filter((p) => {
+    if (p.status !== 'rejected') return false;
+    const after = payments.filter((q) => q.id !== p.id && q.created_at > (p.reviewed_at ?? p.created_at));
+    if (after.some((q) => q.receipt_type !== null)) return false;
+    return after.reduce((sum, q) => sum + q.amount_cents, 0) < p.amount_cents; // only recorded payments are left in after
+  });
 }
 
 /** The notice of the rejected payments, without their amounts: the money is in Fees & payments. */

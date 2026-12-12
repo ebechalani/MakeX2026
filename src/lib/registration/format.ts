@@ -232,6 +232,17 @@ export const WA = {
       + `(${PAYMENT_METHOD_LABELS[p.method]}) is verified. Left to pay: ${statementWords(s, currency).leftShort}. `
       + 'Thank you. MakeX Lebanon';
   },
+  /**
+   * A payment the organiser recorded (money received outside the portal): it is verified from the start. A suspended
+   * account sees its Fees & payments tab again only once it is reactivated, and the text says so.
+   */
+  paymentRecorded(a: Account, p: Payment, currency: string, s: Statement): string {
+    const where = a.status === 'approved' ? 'It is in the Fees & payments tab of your team portal.'
+      : 'You will see it in the Fees & payments tab of your team portal once your account is active again.';
+    return `Hello ${a.contact_name}, MakeX Lebanon received your payment of ${formatMoney(p.amount_cents, currency)} made on `
+      + `${formatDate(p.paid_on)} (${PAYMENT_METHOD_LABELS[p.method]}). ${where} `
+      + `Left to pay: ${statementWords(s, currency).leftShort}. Thank you. MakeX Lebanon`;
+  },
   paymentRejected(a: Account, p: Payment, currency: string): string {
     const note = sentence(p.review_note);
     return `Hello ${a.contact_name}, your payment of ${formatMoney(p.amount_cents, currency)} made on ${formatDate(p.paid_on)} `

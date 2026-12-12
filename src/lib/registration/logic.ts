@@ -338,6 +338,15 @@ export function simFeeCentsOf(a: Pick<Account, 'status' | 'sim_fee_waived'>): nu
 }
 
 /**
+ * Whether the simulator fee of an account is covered: it owes none (simFeeCentsOf), or USD 20 or more is verified, the
+ * payments the organiser recorded for money received outside the portal included (they are verified from the start).
+ * Step 2A stops the codes of an account whose fee is not covered after its last day.
+ */
+export function simFeeCovered(a: Pick<Account, 'status' | 'sim_fee_waived'>, verifiedCents: number): boolean {
+  return simFeeCentsOf(a) === 0 || verifiedCents >= FEE_CENTS;
+}
+
+/**
  * Lines per category (students × price), totals of priced categories only, payments by status, balance = due − verified.
  * `simFeeCents` (simFeeCentsOf, 0 for the organiser's totals) is the least the account pays (decision C1): the USD 20 is
  * deducted from the registration fees, and without registrations it is the price of simulator access. When the priced fees

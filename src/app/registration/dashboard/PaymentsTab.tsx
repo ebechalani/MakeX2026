@@ -39,6 +39,15 @@ const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
 const TD_NUM_TOP = 'px-3 py-2.5 text-white/80 text-right tabular-nums whitespace-nowrap align-top';
 const TD_NOTE = 'px-3 py-2.5 text-white/80 align-top min-w-[12rem]';
 
+/** The words in place of the receipt of a payment that MakeX Lebanon recorded (paid outside the portal, no receipt). */
+export const RECORDED_BY_ORGANISER = 'Recorded by MakeX Lebanon';
+
+/** The receipt link of a payment, or, for one MakeX Lebanon recorded, the words that say so. */
+function Receipt({ p }: { p: Payment }) {
+  if (p.receipt_type === null) return <span className="text-xs text-white/60">{RECORDED_BY_ORGANISER}</span>;
+  return <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />;
+}
+
 /** Every wrong text field of the form with its sentence (validatePaymentFields itself stops at the first one). */
 function paymentErrors(b: Record<TextField, string>, today: string): Errors {
   const valid: Record<TextField, string> = { method: 'cash', amount: '1', paid_on: today, reference: '' };
@@ -270,7 +279,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                     </p>
                   )}
                   <div className="mt-3">
-                    <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                    <Receipt p={p} />
                   </div>
                 </li>
               ))}
@@ -299,7 +308,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                       <td className={p.review_note ? TD_NOTE : cls.td}>{p.review_note ?? '—'}</td>
                       {/* A link, not a row action: a plain last column, never over the status and the note. */}
                       <td className={TD_NOWRAP}>
-                        <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                        <Receipt p={p} />
                       </td>
                     </tr>
                   ))}

@@ -344,6 +344,48 @@ export function storeContract(name: string, make: () => Store): void {
       assert.equal(verified?.review_note, null);
       assert.equal(await store.payments.review(randomUUID(), 'verified', null, at(6)), null);
     });
+    // Payments received outside the portal (supabase/payments-recorded.sql, route 28).
+    test('record gives a verified payment without a receipt, reviewed now, with no note; it is listed like the others', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      const id = randomUUID();
+      const p = await store.payments.record({ id, account_id: a.id, method: 'cash', amount_cents: 2000, paid_on: '2026-12-12',
+        reference: 'Cash at the training' }, at(3));
+      assert.equal(p.id, id);
+      assert.equal(p.status, 'verified');
+      assert.equal(p.receipt_type, null);
+      assert.equal(p.review_note, null);
+      assert.equal(p.reviewed_at && Date.parse(p.reviewed_at), at(3).getTime());
+      assert.equal(Date.parse(p.created_at), at(3).getTime());
+      assert.equal('receipt_path' in p, false);
+      assert.deepEqual((await store.payments.list({ accountId: a.id })).map((x) => [x.id, x.receipt_type, x.status]), [[id, null, 'verified']]);
+      const rec = await store.payments.byId(id);
+      assert.equal(rec?.receipt_path, null);
+      assert.equal(rec?.receipt_type, null);
+    });
+    test('record ignores extra keys (D17): never pending, never a receipt or a note', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      const p = await store.payments.record({ id: randomUUID(), account_id: a.id, method: 'cash', amount_cents: 2000, paid_on: '2026-12-12',
+        reference: '', status: 'pending', receipt_path: `${a.id}/x/y.pdf`, receipt_type: 'application/pdf', review_note: 'x' } as never, at(1));
+      assert.equal(p.status, 'verified');
+      assert.equal(p.receipt_type, null);
+      assert.equal(p.review_note, null);
+      assert.equal((await store.payments.byId(p.id))?.receipt_path, null);
+    });
+    test('removeRecorded removes a recorded payment only: a school payment and an unknown id give false and stay as they are', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      const school = await store.payments.insert(paymentRow(a.id), at(1));
+      const recorded = await store.payments.record({ id: randomUUID(), account_id: a.id, method: 'omt', amount_cents: 500,
+        paid_on: '2026-12-11', reference: '' }, at(2));
+      assert.equal(await store.payments.removeRecorded(school.id), false);
+      assert.equal(await store.payments.removeRecorded(randomUUID()), false);
+      assert.equal(await store.payments.removeRecorded('not-a-uuid'), false);
+      assert.equal(await store.payments.removeRecorded(recorded.id), true);
+      assert.equal(await store.payments.removeRecorded(recorded.id), false);
+      assert.deepEqual((await store.payments.list()).map((x) => x.id), [school.id]);
+    });
   });
 
   describe(`${name}: writes ignore extra keys (D17)`, () => {
