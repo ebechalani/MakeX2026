@@ -5,7 +5,7 @@
 // (Fees & payments, FeesSummary.tsx). A rejected payment that nothing answered since is shown first, with its note,
 // because the school must send the receipt again (UX review 1b), unless nothing is left to pay. With no student yet, the way to add one comes first.
 import { quotedNote } from '@/lib/registration/format';
-import { categoryRoster, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
+import { categoryRoster, paymentNumber, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
 import type { Payment, SchoolDashboard, Statement } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
@@ -40,51 +40,72 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 /**
  * The rejected payments whose receipt the school is asked to send again. None when nothing is left to pay and every
  * registration has its price: there is nothing to send. Otherwise a rejection is answered once the school sends a receipt
- * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt). Each recorded payment
- * answers one receipt only, the oldest receipt first; the same receipt sent twice (same amount, date, method and
- * reference) counts once:
- * - first the copies: a payment recorded before the receipt was sent, with its amount and its method or date (the receipt
- *   was a copy of it; both forms start on today, so a copy often has another date);
- * - then that money paid another way: payments recorded after the receipt was sent, one of exactly its amount, else the
- *   oldest ones that add up to its amount or more (in whichever order the cash was recorded and the receipt rejected, and
- *   also after "Change decision").
+ * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt). The same receipt sent
+ * again (same amount, date, method and reference) is one sum of money, from the first time it was sent. Each recorded
+ * payment answers one receipt only, the oldest receipt first, looked for in this order, so that a payment goes to the
+ * receipt it fits best whatever the order in which they were recorded:
+ * 1. a payment whose reference is the receipt's number (paymentNumber): the transfer number noted when it was recorded;
+ * 2. a copy: a payment recorded before the receipt was sent, with its amount and its method or date (both forms start on
+ *    today, so a copy often has another date);
+ * 3. that money paid another way: a payment recorded after the receipt was sent, of exactly its amount;
+ * 4. else the oldest payments recorded after it that add up to its amount or more (in whichever order the cash was
+ *    recorded and the receipt rejected, and also after "Change decision").
  * A smaller recorded payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
  */
 export function unansweredRejections(payments: Payment[], statement: Statement | null): Payment[] {
   if (statement !== null && statement.balance_cents <= 0 && statement.unpriced_students === 0) return [];
-  const oldestFirst = (a: Payment, b: Payment) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+  const sameReceipt = (a: Payment, b: Payment) => a.amount_cents === b.amount_cents && a.paid_on === b.paid_on
+    && a.method === b.method && a.reference.trim().toLowerCase() === b.reference.trim().toLowerCase();
   const waiting = payments.filter((p) => p.status === 'rejected'
-    && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at)))
-    .sort(oldestFirst);
-  const unused = payments.filter((q) => q.receipt_type === null).sort(oldestFirst);
-  const ref = (p: Payment) => p.reference.trim().toLowerCase();
-  const answered = new Set<string>();
-  const answer = (p: Payment, used: Payment[]) => {
+    && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at)));
+  // One group per receipt still asked for, with every rejected copy of it: first and last time it was sent.
+  type Group = { receipt: Payment; first: string; last: string; open: boolean };
+  const groups: Group[] = [];
+  for (const p of waiting) {
+    if (groups.some((g) => sameReceipt(g.receipt, p))) continue;
+    const sent = payments.filter((x) => x.status === 'rejected' && sameReceipt(x, p)).map((x) => x.created_at).sort();
+    groups.push({ receipt: p, first: sent[0], last: sent[sent.length - 1], open: true });
+  }
+  groups.sort((a, b) => a.first.localeCompare(b.first) || a.receipt.id.localeCompare(b.receipt.id));
+  const unused = payments.filter((q) => q.receipt_type === null)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  const answer = (g: Group, used: Payment[]) => {
     for (const q of used) unused.splice(unused.indexOf(q), 1);
-    for (const x of waiting) {
-      if (x.amount_cents === p.amount_cents && x.paid_on === p.paid_on && x.method === p.method && ref(x) === ref(p)) answered.add(x.id);
+    g.open = false;
+  };
+  const pass = (find: (g: Group) => Payment[] | null) => {
+    for (const g of groups) {
+      const used = g.open ? find(g) : null;
+      if (used) answer(g, used);
     }
   };
-  for (const p of waiting) {
-    if (answered.has(p.id)) continue;
-    const copy = unused.find((q) => q.created_at < p.created_at && q.amount_cents === p.amount_cents
-      && (q.method === p.method || q.paid_on === p.paid_on));
-    if (copy) answer(p, [copy]);
-  }
-  for (const p of waiting) {
-    if (answered.has(p.id)) continue;
-    const after = unused.filter((q) => q.created_at > p.created_at);
-    const exact = after.find((q) => q.amount_cents === p.amount_cents);
-    const used: Payment[] = exact ? [exact] : [];
-    let sum = exact ? exact.amount_cents : 0;
-    for (const q of exact ? [] : after) {
-      if (sum >= p.amount_cents) break;
-      used.push(q);
-      sum += q.amount_cents;
+  pass((g) => {
+    const number = paymentNumber(g.receipt.reference);
+    const noted = number === '' ? undefined : unused.find((q) => paymentNumber(q.reference) === number);
+    return noted ? [noted] : null;
+  });
+  pass((g) => {
+    const copy = unused.find((q) => q.created_at < g.last && q.amount_cents === g.receipt.amount_cents
+      && (q.method === g.receipt.method || q.paid_on === g.receipt.paid_on));
+    return copy ? [copy] : null;
+  });
+  pass((g) => {
+    const exact = unused.find((q) => q.created_at > g.first && q.amount_cents === g.receipt.amount_cents);
+    return exact ? [exact] : null;
+  });
+  pass((g) => {
+    const used: Payment[] = [];
+    let sum = 0;
+    for (const q of unused) {
+      if (sum >= g.receipt.amount_cents) break;
+      if (q.created_at > g.first) {
+        used.push(q);
+        sum += q.amount_cents;
+      }
     }
-    if (sum >= p.amount_cents) answer(p, used);
-  }
-  return payments.filter((p) => waiting.includes(p) && !answered.has(p.id));
+    return sum >= g.receipt.amount_cents ? used : null;
+  });
+  return waiting.filter((p) => groups.some((g) => g.open && sameReceipt(g.receipt, p)));
 }
 
 /** The notice of the rejected payments, without their amounts: the money is in Fees & payments. */

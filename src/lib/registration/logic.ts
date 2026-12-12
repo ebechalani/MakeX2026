@@ -300,15 +300,26 @@ export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name
 export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | 'same_amount'; other: Payment };
 
 /**
+ * The reference of a payment as the number of one transfer or receipt: trimmed, in lower case, with Arabic digits as 0-9;
+ * '' when it has no digit, for a note such as "cash received at the training" names no transfer.
+ */
+export function paymentNumber(reference: string): string {
+  const r = toAsciiDigits(reference ?? '').trim().toLowerCase();
+  return /[0-9]/.test(r) ? r : '';
+}
+
+/**
  * Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or
  * equal). A payment the organiser recorded has no receipt, and its reference is a note ("cash received at the training")
  * or the number of a transfer whose receipt the club did not send here. So it is compared by reference with the receipts
- * of its own school only, never across schools or with another recorded payment. Next to a receipt of its school, the
- * same amount and date make it a possible duplicate whatever the references, and so does the same amount on another
- * date: the payment form and the record window both start on today, so a club's copy often has another date.
+ * of its own school only, when that reference is a number (paymentNumber), never across schools or with another recorded
+ * payment. Next to a receipt of its school, the same amount and date make it a possible duplicate whatever the
+ * references, and so does the same amount on another date: the payment form and the record window both start on today,
+ * so a club's copy often has another date.
  */
 export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[] {
   const ref = p.reference.trim().toLowerCase();
+  const number = paymentNumber(p.reference);
   const out: PaymentLookalike[] = [];
   for (const o of all) {
     if (o.id === p.id) continue;
@@ -316,7 +327,10 @@ export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[
     const sameSchool = o.account_id === p.account_id;
     const recorded = p.receipt_type === null || o.receipt_type === null;
     const receiptAndRecorded = (p.receipt_type === null) !== (o.receipt_type === null); // one of each
-    if (ref !== '' && ref === otherRef && (!recorded || (receiptAndRecorded && sameSchool))) out.push({ kind: 'same_reference', other: o });
+    const sameReference = recorded
+      ? receiptAndRecorded && sameSchool && number !== '' && number === paymentNumber(o.reference)
+      : ref !== '' && ref === otherRef;
+    if (sameReference) out.push({ kind: 'same_reference', other: o });
     else if (sameSchool && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
       && (recorded || ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
     else if (sameSchool && receiptAndRecorded && o.amount_cents === p.amount_cents) out.push({ kind: 'same_amount', other: o });

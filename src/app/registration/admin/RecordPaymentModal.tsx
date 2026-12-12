@@ -6,17 +6,19 @@
 // the Accounts tab, on an approved or suspended account. A payment recorded by mistake is removed in the Payments tab.
 // The window makes the payment's id once when it opens, so that pressing the button again after a lost answer gives back
 // the payment already saved (route 28), never a second one. So it cannot be closed while it saves (Cancel, × and Escape
-// wait), and it gives up after 30 seconds: no answer by then is a lost answer, and the button can be pressed again.
+// wait), and it gives up after 30 seconds: no answer by then is a lost answer, and the button can be pressed again. An id
+// whose answer is not known yet is kept for its account (the window was closed after a lost answer, or the browser closed
+// it while it saved): a window opened again for that account sends the same id, until the page shows that payment.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { simFeeCentsOf, simFeeCovered } from '@/lib/registration/logic';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, SIM_FEE_CENTS } from '@/lib/registration/types';
-import type { Account, Payment, PaymentMethod } from '@/lib/registration/types';
+import type { Account, Payment, PaymentMethod, Statement } from '@/lib/registration/types';
 import { centsToInput, validatePaymentFields } from '@/lib/registration/validate';
 import { api, type ApiResult } from '../request';
 import { Modal } from '../Modal';
 import { Field, Notice, cls, describedBy } from '../ui';
-import type { AdminTabProps } from './page';
+import type { AdminNotice, AdminTabProps } from './page';
 
 type FieldName = 'method' | 'amount' | 'paid_on' | 'reference';
 const FIELDS: readonly FieldName[] = ['method', 'amount', 'paid_on', 'reference'];
@@ -35,6 +37,27 @@ export function newPaymentId(): string {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Per account, the id of the payment last sent whose answer is not known yet (module state: one organiser page). */
+const unanswered = new Map<string, string>();
+
+/** The id a new window sends: the one of this account still without an answer, unless the page already shows that payment. */
+export function paymentIdFor(accountId: string, known: Pick<Payment, 'id'>[]): string {
+  const id = unanswered.get(accountId);
+  if (id !== undefined && !known.some((p) => p.id === id)) return id;
+  unanswered.delete(accountId);
+  return newPaymentId();
+}
+
+/** Before the request: this id waits for its answer. */
+export function rememberUnanswered(accountId: string, id: string): void {
+  unanswered.set(accountId, id);
+}
+
+/** Once the answer is known (saved, or refused: nothing saved): a new window makes a new id. */
+export function forgetUnanswered(accountId: string, id: string): void {
+  if (unanswered.get(accountId) === id) unanswered.delete(accountId);
 }
 
 /** The receipts the account sent that wait to be verified, in a sentence (null when none waits). */
@@ -79,11 +102,43 @@ export function reloadWithin<T>(reload: () => Promise<T | null>, ms: number): Pr
   });
 }
 
-/** The notice when a second press found the payment of the first press saved with other values. */
-export function keptText(org: string, saved: Pick<Payment, 'amount_cents' | 'method' | 'paid_on'>, currency: string): string {
+/**
+ * The notice when a second press found the payment of the first press saved with other values. When the account no longer
+ * has fees (rejected or pending since), a payment cannot be recorded for it again: only removed.
+ */
+export function keptText(org: string, saved: Pick<Payment, 'amount_cents' | 'method' | 'paid_on'>, currency: string,
+  canRecord = true): string {
   return `Your first press had already recorded a payment of ${formatMoney(saved.amount_cents, currency)} for ${org} `
     + `(${PAYMENT_METHOD_LABELS[saved.method]}, paid on ${formatDate(saved.paid_on)}), so your change was not saved. If that `
-    + 'payment is wrong, remove it in the Payments tab and record it again.';
+    + `payment is wrong, remove it in the Payments tab${canRecord ? ' and record it again' : ''}.`;
+}
+
+/**
+ * The notice after the payment was saved, from the account and its statement as reloaded (statement null when the reload
+ * failed: no WhatsApp text, it would show the totals from before the payment). A field changed before a second press:
+ * amber, with no WhatsApp text, so that a wrong payment is removed before the club hears of it. An account that has no
+ * fees any more (its status changed after the first press, route 28): said in amber, with no fee sentence and no WhatsApp
+ * text.
+ */
+export function savedNotice(o: {
+  org: string; saved: Payment; sent: Pick<Payment, 'amount_cents' | 'method' | 'paid_on' | 'reference'>; latest: Account;
+  statement: Statement | null; feeLeftAtOpen: number; currency: string;
+}): AdminNotice {
+  const { saved, sent, latest, statement, currency } = o;
+  const owes = latest.status === 'approved' || latest.status === 'suspended';
+  if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
+    || saved.reference !== sent.reference) {
+    return { text: keptText(o.org, saved, currency, owes), tone: 'warning' };
+  }
+  const nowPaid = owes && o.feeLeftAtOpen > 0 && statement !== null && simFeeCovered(latest, statement.verified_cents);
+  const status = latest.status === 'suspended' ? ' Their account is still suspended: press Reactivate to open it again.'
+    : owes ? '' : ` Their account is ${latest.status} now: approve it again if they still take part, or remove this payment in the Payments tab.`;
+  return {
+    text: `Payment of ${formatMoney(saved.amount_cents, currency)} recorded for ${o.org}.${nowPaid ? ' Their simulator fee is paid.' : ''}${status}`,
+    phone: latest.phone,
+    whatsapp: owes && statement !== null ? WA.paymentRecorded(latest, saved, currency, statement) : undefined,
+    ...(owes ? {} : { tone: 'warning' as const }), // the organiser decides what becomes of it
+  };
 }
 
 export default function RecordPaymentModal({ account, data, reload, notify, onClose }: AdminTabProps & {
@@ -100,7 +155,8 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
   const waiting = waitingText(account.org_name, data.payments.filter((p) => p.account_id === account.id && p.status === 'pending').length,
     pending, currency);
 
-  const [paymentId] = useState(newPaymentId); // the same id for every press while the window is open
+  // the same id for every press while the window is open, and in a window opened again before its answer came
+  const [paymentId] = useState(() => paymentIdFor(account.id, data.payments));
   const [feeLeftAtOpen] = useState(feeLeft); // a lost answer reloads the totals: the notice still says when this paid the fee
   const [method, setMethod] = useState<PaymentMethod>('cash');
   // The rest of the simulator fee when it is not covered yet, counting the receipts that wait to be verified (they may be
@@ -139,10 +195,12 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
     }
     setErrors({});
     setBusy(true);
+    rememberUnanswered(account.id, paymentId);
     const answer = recordAnswer(await api<{ payment?: Payment } | null>('/api/registration/admin/payments', {
       method: 'POST', json: { id: paymentId, account_id: account.id, method, amount, paid_on: paidOn, reference },
       timeoutMs: ANSWER_WAIT_MS,
     }));
+    if (answer.kind !== 'lost') forgetUnanswered(account.id, paymentId);
     const close = () => {
       if (shown.current) onClose();
     };
@@ -166,29 +224,12 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       else setFormError(lost ? `${answer.error} Pressing the button again never records the payment twice.` : answer.error);
       return;
     }
-    const saved = answer.payment;
-    // The club's statement after the payment, from the reloaded overview; when the reload fails or takes more than 30
-    // seconds, no WhatsApp text (it would show the totals from before the payment).
+    // The club's account and statement after the payment, from the reloaded overview (within 30 seconds); the first press
+    // may have been saved with other values (savedNotice says so).
     const fresh = await reloadWithin(reload, ANSWER_WAIT_MS);
     const row = fresh?.schools.find((x) => x.account.id === account.id);
-    const latest = row?.account ?? account;
-    // The first press was saved, its answer was lost, and a field was changed before this press: the payment keeps the
-    // values of the first press. Said plainly, with no WhatsApp text, so that a wrong payment is removed before the club
-    // hears of it.
-    const sent = checked.value;
-    if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
-      || saved.reference !== sent.reference) {
-      notify({ text: keptText(account.org_name, saved, currency), tone: 'warning' });
-      close();
-      return;
-    }
-    const nowPaid = feeLeftAtOpen > 0 && row !== undefined && simFeeCovered(latest, row.statement.verified_cents);
-    const paused = latest.status === 'suspended' ? ' Their account is still suspended: press Reactivate to open it again.' : '';
-    notify({
-      text: `Payment of ${money(saved.amount_cents)} recorded for ${account.org_name}.${nowPaid ? ' Their simulator fee is paid.' : ''}${paused}`,
-      phone: latest.phone,
-      whatsapp: row ? WA.paymentRecorded(latest, saved, currency, row.statement) : undefined,
-    });
+    notify(savedNotice({ org: account.org_name, saved: answer.payment, sent: checked.value, latest: row?.account ?? account,
+      statement: row?.statement ?? null, feeLeftAtOpen, currency }));
     close();
   }
 
