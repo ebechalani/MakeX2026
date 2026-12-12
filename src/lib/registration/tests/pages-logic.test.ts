@@ -63,9 +63,9 @@ test('UX 1b: a rejection counts as answered once the school sends a receipt afte
   const rejected = payment(1, 1, { status: 'rejected', review_note: 'Blurred photo', created_at: '2026-11-20T10:00:00.000Z', reviewed_at: '2026-11-21T09:00:00.000Z' });
   const before = payment(2, 1, { created_at: '2026-11-19T10:00:00.000Z' });
   const after = payment(3, 1, { created_at: '2026-11-21T09:30:00.000Z' });
-  assert.deepEqual(unansweredRejections([rejected, before]).map((p) => p.id), [rejected.id]);
-  assert.deepEqual(unansweredRejections([rejected, before, after]), []);
-  assert.deepEqual(unansweredRejections([before, after]), []);
+  assert.deepEqual(unansweredRejections([rejected, before], null).map((p) => p.id), [rejected.id]);
+  assert.deepEqual(unansweredRejections([rejected, before, after], null), []);
+  assert.deepEqual(unansweredRejections([before, after], null), []);
 });
 
 test('correctness 4: a full name, in either order, finds the student (a name pasted from WhatsApp)', () => {

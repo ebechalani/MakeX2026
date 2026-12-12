@@ -1,12 +1,15 @@
 'use client';
 
 // The organiser's payments (design 5.4, Payments): the queue of payments to verify, oldest first, with their receipts
-// and look-alike warnings, then every payment, newest first. Each opens the review modal.
+// and look-alike warnings, then every payment, newest first. Each opens the review modal, except a payment the organiser
+// recorded (paid outside the portal, Accounts tab): it has no receipt and is verified from the start, and "Remove" takes
+// it away when it was recorded by mistake (route 29).
 import { useCallback, useState } from 'react';
 import { formatDate, formatDateTime, formatMoney } from '@/lib/registration/format';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/registration/types';
 import type { AdminOverview, Payment, PaymentMethod, PaymentStatus } from '@/lib/registration/types';
-import { Badge, Field, ReceiptLink, WhatsAppButton, cls } from '../ui';
+import { api } from '../request';
+import { Badge, Field, Notice, ReceiptLink, WhatsAppButton, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 import type { AdminNotice, AdminTabProps } from './page';
 import ReviewModal, { lookalikeLines, paymentMessage, receiptHref } from './ReviewModal';
@@ -40,6 +43,15 @@ function When({ iso }: { iso: string }) {
   return <><span className="whitespace-nowrap">{`${day},`}</span> <span className="whitespace-nowrap">{time}</span></>;
 }
 
+/** The words in place of the receipt of a payment the organiser recorded (paid outside the portal). */
+export const RECORDED_BY_YOU = 'Recorded by you';
+
+/** The receipt of a payment, or, for one the organiser recorded, the words that say so (it has no receipt). */
+function Receipt({ p, onOpen }: { p: Payment; onOpen: () => void }) {
+  if (p.receipt_type === null) return <span className="text-xs text-white/60">{RECORDED_BY_YOU}</span>;
+  return <ReceiptLink href={receiptHref(p.id)} type={p.receipt_type} thumbnail onOpen={onOpen} />;
+}
+
 /** Under the school, on a phone only: what the hidden columns show. */
 function PhoneDetails({ p, currency, withStatus, onOpen }: { p: Payment; currency: string; withStatus: boolean; onOpen: () => void }) {
   return (
@@ -51,7 +63,7 @@ function PhoneDetails({ p, currency, withStatus, onOpen }: { p: Payment; currenc
       {p.reference && <div className="text-xs text-white/60 wrap-anywhere">{`Reference: ${p.reference}`}</div>}
       {withStatus && <div><Badge status={p.status} kind="payment" /></div>}
       {withStatus && p.review_note && <div className="text-xs text-white/70 wrap-anywhere">{p.review_note}</div>}
-      <div className="-ml-3"><ReceiptLink href={receiptHref(p.id)} type={p.receipt_type} thumbnail onOpen={onOpen} /></div>
+      <div className={p.receipt_type === null ? '' : '-ml-3'}><Receipt p={p} onOpen={onOpen} /></div>
     </div>
   );
 }
@@ -62,6 +74,8 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
   const [status, setStatus] = useState<'' | PaymentStatus>('');
   const [method, setMethod] = useState<'' | PaymentMethod>('');
   const [review, setReview] = useState<{ id: string; previous: AdminNotice | null } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const currency = data.settings.currency;
   const orgName = (accountId: string) => data.accounts.find((a) => a.id === accountId)?.org_name ?? '—';
 
@@ -84,6 +98,30 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
     .sort((a, b) => a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : 1));
 
   const open = (id: string) => setReview({ id, previous: null });
+
+  /** Route 29: only a payment the organiser recorded; a school's payment is rejected with a note instead. */
+  async function remove(p: Payment) {
+    const org = orgName(p.account_id);
+    const amount = formatMoney(p.amount_cents, currency);
+    if (!window.confirm(`Remove the payment of ${amount} (${PAYMENT_METHOD_LABELS[p.method]}, paid ${formatDate(p.paid_on)}) that you `
+      + `recorded for ${org}? It will no longer count in their fees.`)) return;
+    setError(null);
+    notify(null);
+    setBusyId(p.id);
+    const r = await api<{ ok: true }>(`/api/registration/admin/payments/${p.id}`, { method: 'DELETE' });
+    setBusyId(null);
+    if (!r.ok) {
+      if (r.status === 401) {
+        void reload();
+        return;
+      }
+      setError(r.error);
+      if (r.status === 400 || r.status === 404) void reload();
+      return;
+    }
+    notify({ text: `The payment of ${amount} that you recorded for ${org} is removed.` });
+    void reload();
+  }
   const methodOptions = PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>);
   const asMethod = (v: string): '' | PaymentMethod => PAYMENT_METHODS.find((m) => m === v) ?? '';
 
@@ -137,7 +175,7 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
                       <td className={TD_WIDE_ONLY_NOWRAP}>{formatDate(p.paid_on)}</td>
                       <td className={TD_WIDE_ONLY_WRAP}>{p.reference || '—'}</td>
                       <td className={TD_WIDE_ONLY}>
-                        <ReceiptLink href={receiptHref(p.id)} type={p.receipt_type} thumbnail onOpen={() => open(p.id)} />
+                        <Receipt p={p} onOpen={() => open(p.id)} />
                       </td>
                       <td className={cls.tdAction}>
                         <button type="button" onClick={() => open(p.id)} className={cls.btnApprove}
@@ -166,6 +204,7 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
 
       <section className="space-y-3">
         <h2 className={cls.h2}>All payments</h2>
+        {error && <Notice tone="error">{error}</Notice>}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="School or club" htmlFor="payment_school">
             <select id="payment_school" value={schoolId} onChange={(e) => setSchoolId(e.target.value)} className={cls.select}>
@@ -224,7 +263,7 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
                       <td className={TD_WIDE_ONLY_NOWRAP}>{formatDate(p.paid_on)}</td>
                       <td className={TD_WIDE_ONLY_WRAP}>{p.reference || '—'}</td>
                       <td className={TD_WIDE_ONLY}>
-                        <ReceiptLink href={receiptHref(p.id)} type={p.receipt_type} thumbnail onOpen={() => open(p.id)} />
+                        <Receipt p={p} onOpen={() => open(p.id)} />
                       </td>
                       <td className={TD_WIDE_ONLY}>
                         <Badge status={p.status} kind="payment" />
@@ -236,7 +275,12 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
                       <td className={TD_WIDE_ONLY_NOTE}>{p.review_note ?? '—'}</td>
                       <td className={cls.tdAction}>
                         <div className="flex flex-col items-end gap-1">
-                          {p.status === 'pending' ? (
+                          {p.receipt_type === null ? (
+                            <button type="button" disabled={busyId === p.id} onClick={() => void remove(p)} className={cls.btnRowDanger}
+                              aria-label={`Remove the payment you recorded for ${orgName(p.account_id)}`}>
+                              Remove
+                            </button>
+                          ) : p.status === 'pending' ? (
                             <button type="button" onClick={() => open(p.id)} className={cls.btnApprove}
                               aria-label={`Review the payment of ${orgName(p.account_id)}`}>
                               Review

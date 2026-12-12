@@ -16,6 +16,7 @@ import { api } from '../request';
 import { Badge, Field, Notice, ReceiptLink, cls, describedBy } from '../ui';
 import { TableFrame } from '../TableFrame';
 import FeesSummary from './FeesSummary';
+import { unansweredRejections } from './OverviewTab';
 import { prepareReceipt } from './prepare-receipt';
 
 type FieldName = 'method' | 'amount' | 'paid_on' | 'reference' | 'receipt';
@@ -33,11 +34,22 @@ const S = {
   noPrice: 'The prices are not set yet. The amount to pay will appear here when MakeX Lebanon sets them.',
   noDetails: 'MakeX Lebanon has not added payment details yet. Please contact them to pay.',
   rejectedHint: 'A rejected payment is not counted. Read the note, then send the receipt again with the right details.',
+  cashHint: 'For cash, upload a photo of the receipt MakeX Lebanon gave you. A payment that Your payments shows as '
+    + '"Recorded by MakeX Lebanon" needs no receipt.',
 } as const;
 const TH_NUM = 'text-right px-3 py-3 text-xs font-semibold text-white/50 uppercase tracking-wider whitespace-nowrap';
 const TD_NOWRAP = 'px-3 py-2.5 text-white/80 align-top whitespace-nowrap';
 const TD_NUM_TOP = 'px-3 py-2.5 text-white/80 text-right tabular-nums whitespace-nowrap align-top';
 const TD_NOTE = 'px-3 py-2.5 text-white/80 align-top min-w-[12rem]';
+
+/** The words in place of the receipt of a payment that MakeX Lebanon recorded (paid outside the portal, no receipt). */
+export const RECORDED_BY_ORGANISER = 'Recorded by MakeX Lebanon';
+
+/** The receipt link of a payment, or, for one MakeX Lebanon recorded, the words that say so. */
+function Receipt({ p }: { p: Payment }) {
+  if (p.receipt_type === null) return <span className="text-xs text-white/60">{RECORDED_BY_ORGANISER}</span>;
+  return <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />;
+}
 
 /** Every wrong text field of the form with its sentence (validatePaymentFields itself stops at the first one). */
 function paymentErrors(b: Record<TextField, string>, today: string): Errors {
@@ -163,7 +175,8 @@ export default function PaymentsTab({ data, reload, notify }: {
     { title: 'Whish Money', text: data.settings.whish_details },
   ].filter((d) => d.text.trim() !== '');
   const payments = [...data.payments].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
-  const anyRejected = payments.some((p) => p.status === 'rejected');
+  // Only while a rejected receipt is still to be sent again (the notice of FeesSummary says which).
+  const anyRejected = unansweredRejections(data.payments, data.statement).length > 0;
   const isPhoto = file !== null && PHOTO_TYPES.includes(file.type);
 
   return (
@@ -226,7 +239,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                 </Field>
               </div>
               <Field label="Receipt *" htmlFor="receipt" error={errors.receipt}
-                hint={method === 'cash' ? 'For cash, upload a photo of the receipt MakeX Lebanon gave you.' : 'A photo or a PDF of the receipt (4 MB at most).'}>
+                hint={method === 'cash' ? S.cashHint : 'A photo or a PDF of the receipt (4 MB at most).'}>
                 <input key={fileKey} id="receipt" type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
                   aria-required="true" aria-invalid={errors.receipt !== undefined} aria-describedby={describedBy('receipt', true, errors.receipt)}
                   onChange={(e) => { setFile(e.target.files?.[0] ?? null); edited('receipt'); }} className={cls.file} />
@@ -270,7 +283,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                     </p>
                   )}
                   <div className="mt-3">
-                    <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                    <Receipt p={p} />
                   </div>
                 </li>
               ))}
@@ -299,7 +312,7 @@ export default function PaymentsTab({ data, reload, notify }: {
                       <td className={p.review_note ? TD_NOTE : cls.td}>{p.review_note ?? '—'}</td>
                       {/* A link, not a row action: a plain last column, never over the status and the note. */}
                       <td className={TD_NOWRAP}>
-                        <ReceiptLink href={`/api/registration/payments/${p.id}/receipt`} type={p.receipt_type} />
+                        <Receipt p={p} />
                       </td>
                     </tr>
                   ))}

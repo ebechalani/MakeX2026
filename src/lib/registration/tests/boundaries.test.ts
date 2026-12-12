@@ -56,15 +56,16 @@ const ADMIN_LITERAL = /REGISTRATION_ADMIN_PASSWORD\s*[:=]\s*(['"\x60])[^'"\x60]{
 // Simulator sign-up (design 13.1): no file sets the check secret to a real-looking literal of 32 or more characters.
 const SIM_SECRET_LITERAL = /SIMULATOR_CHECK_SECRET\s*[:=]\s*(['"\x60])[^'"\x60]{32,}\1/;
 
-/** The 22 route files of 1.2 and their handlers, route 25, the simulator check (simulator sign-up, design 3.5), and the two
- *  "New class code" routes 26 (club) and 27 (organiser): 25 files. */
+/** The 22 route files of 1.2 and their handlers, route 25, the simulator check (simulator sign-up, design 3.5), the two
+ *  "New class code" routes 26 (club) and 27 (organiser), and route 28, a payment the organiser records (paid outside the
+ *  portal): 26 files. Route 29, the removal of such a payment, is the DELETE of the file of route 22. */
 const ROUTES: [string, string[]][] = [
   ['signup', ['POST']], ['login', ['POST']], ['logout', ['POST']], ['school', ['GET']], ['password', ['POST']], ['students', ['POST']],
   ['students/[id]', ['DELETE', 'PATCH']], ['payments', ['POST']], ['payments/[id]/receipt', ['GET']], ['demo-receipt', ['GET']],
   ['info', ['GET']], ['admin/login', ['POST']], ['admin/logout', ['POST']], ['admin/overview', ['GET']], ['admin/accounts/[id]', ['PATCH']],
   ['admin/accounts/[id]/password', ['POST']], ['admin/categories/[id]', ['PATCH']], ['admin/settings', ['PATCH']], ['admin/students', ['POST']],
-  ['admin/students/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]', ['PATCH']], ['admin/payments/[id]/receipt', ['GET']],
-  ['simulator/check', ['POST']], ['class-code', ['POST']], ['admin/accounts/[id]/class-code', ['POST']],
+  ['admin/students/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]', ['DELETE', 'PATCH']], ['admin/payments/[id]/receipt', ['GET']],
+  ['simulator/check', ['POST']], ['class-code', ['POST']], ['admin/accounts/[id]/class-code', ['POST']], ['admin/payments', ['POST']],
 ];
 
 describe('the scanner itself', () => {
@@ -125,7 +126,8 @@ describe('imports', () => {
 describe('route files', () => {
   // Simulator sign-up: 22 -> 23 on purpose, the check route that www.makexlebanon.com calls (design 3.5, R3).
   // Class code: 23 -> 25 on purpose, "New class code" for the club (26) and for the organiser (27).
-  test('exactly the 25 route files (22 of 1.2, the simulator check and the two class code routes), each starting with the Node runtime and exporting only its handlers', () => {
+  // Payments received outside the portal: 25 -> 26 on purpose, the organiser records one (28); 22 gets a DELETE (29).
+  test('exactly the 26 route files (22 of 1.2, the simulator check, the two class code routes and the recorded payment), each starting with the Node runtime and exporting only its handlers', () => {
     const found = filesUnder(API).filter((f) => f.endsWith('/route.ts'));
     assert.deepEqual(found, ROUTES.map(([p]) => `${API}/${p}/route.ts`).sort());
     for (const [path, methods] of ROUTES) {
@@ -176,6 +178,42 @@ describe('the simulator SQL file (simulator sign-up, design 6.1)', () => {
     assert.doesNotMatch(table[1], /created_at|timestamp/i);
     const columns = table[1].split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('PRIMARY KEY')).map((l) => l.split(/\s+/)[0]);
     assert.deepEqual(columns, ['student_id', 'account_id', 'game', 'used_on']);
+  });
+});
+
+describe('the recorded payments SQL file (payments received outside the portal)', () => {
+  const sql = readFileSync(join(ROOT, 'supabase', 'payments-recorded.sql'), 'utf8');
+  const code = sql.split('\n').filter((line) => !line.trim().startsWith('--')).join('\n');
+  test('no function, view, trigger, policy, grant, SECURITY DEFINER or RLS change; no row is written', () => {
+    for (const word of [/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i, /CREATE\s+(OR\s+REPLACE\s+)?VIEW/i, /CREATE\s+(OR\s+REPLACE\s+)?(CONSTRAINT\s+)?TRIGGER/i,
+      /CREATE\s+POLICY/i, /SECURITY\s+DEFINER/i, /\bGRANT\b/i, /ROW LEVEL SECURITY/i, /\bINSERT\b/i, /\bUPDATE\b/i, /\bDELETE\b/i, /\bDROP\s+TABLE\b/i,
+      /\bDROP\s+COLUMN\b/i, /PUBLICATION/i]) {
+      assert.doesNotMatch(code, word);
+    }
+  });
+  test('only the two receipt columns become optional, with the guard that a payment without a receipt is verified', () => {
+    assert.deepEqual(code.match(/DROP NOT NULL/g)?.length, 2);
+    assert.match(code, /ALTER TABLE public\.reg_payments ALTER COLUMN receipt_path DROP NOT NULL;/);
+    assert.match(code, /ALTER TABLE public\.reg_payments ALTER COLUMN receipt_type DROP NOT NULL;/);
+    assert.match(code, /CHECK \(\(receipt_path IS NULL\) = \(receipt_type IS NULL\) AND \(receipt_path IS NOT NULL OR status = 'verified'\)\)/);
+    assert.match(code, /DROP CONSTRAINT IF EXISTS reg_payments_recorded;/, 'safe to run again');
+    assert.match(code, /^BEGIN;$/m);
+    assert.match(code, /^COMMIT;$/m);
+    assert.match(code, /SELECT 'Recorded payments are ready' AS result/);
+  });
+  test('nothing else is dropped, the changes sit inside BEGIN … COMMIT, and the ready row is the last statement', () => {
+    // no other constraint or column goes away: the earlier checks of reg_payments stay as they are
+    assert.deepEqual(code.match(/\bDROP\b[^;]*/gi), [
+      'DROP NOT NULL', 'DROP NOT NULL', 'DROP CONSTRAINT IF EXISTS reg_payments_recorded',
+    ]);
+    const begin = code.indexOf('BEGIN;');
+    const commit = code.indexOf('COMMIT;');
+    for (const change of [/ALTER COLUMN receipt_path/, /ALTER COLUMN receipt_type/, /DROP CONSTRAINT/, /ADD CONSTRAINT/]) {
+      const at = code.search(change);
+      assert.ok(at > begin && at < commit, String(change));
+    }
+    // the Supabase SQL editor shows the result of the last statement only: the ready row must come last
+    assert.match(code.trimEnd(), /AS recorded_payments;$/);
   });
 });
 

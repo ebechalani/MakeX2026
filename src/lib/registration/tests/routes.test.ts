@@ -11,8 +11,9 @@ import { POST as adminLoginPOST } from '@/app/api/registration/admin/login/route
 import { POST as adminLogoutPOST } from '@/app/api/registration/admin/logout/route';
 import { POST as classCodePOST } from '@/app/api/registration/class-code/route';
 import { GET as overviewGET } from '@/app/api/registration/admin/overview/route';
-import { PATCH as reviewPATCH } from '@/app/api/registration/admin/payments/[id]/route';
+import { DELETE as recordedDELETE, PATCH as reviewPATCH } from '@/app/api/registration/admin/payments/[id]/route';
 import { GET as adminReceiptGET } from '@/app/api/registration/admin/payments/[id]/receipt/route';
+import { POST as adminPaymentsPOST } from '@/app/api/registration/admin/payments/route';
 import { PATCH as settingsPATCH } from '@/app/api/registration/admin/settings/route';
 import { POST as adminStudentsPOST } from '@/app/api/registration/admin/students/route';
 import { DELETE as adminStudentDELETE, PATCH as adminStudentPATCH } from '@/app/api/registration/admin/students/[id]/route';
@@ -28,8 +29,9 @@ import { POST as signupPOST } from '@/app/api/registration/signup/route';
 import { POST as simulatorCheckPOST } from '@/app/api/registration/simulator/check/route';
 import { POST as studentsPOST } from '@/app/api/registration/students/route';
 import { DELETE as studentDELETE, PATCH as studentPATCH } from '@/app/api/registration/students/[id]/route';
-import { computeStatement, simFeeStopOn, todayIn } from '@/lib/registration/logic';
+import { computeStatement, simFeeCovered, simFeeStopOn, todayIn } from '@/lib/registration/logic';
 import { DuplicateError } from '@/lib/registration/server/errors';
+import { resetDemoStore } from '@/lib/registration/server/get-store';
 import { HttpError } from '@/lib/registration/server/http';
 import { attemptKey } from '@/lib/registration/server/rate-limit';
 import { confirmAdminPassword, startSession } from '@/lib/registration/server/session';
@@ -72,6 +74,10 @@ const adminEdit = (admin: string, id: string, body: Record<string, unknown>) =>
 const adminRemove = (admin: string, id: string) => adminStudentDELETE(deleteReq(`/api/registration/admin/students/${id}`, { cookie: admin }), ctx(id));
 const review = (admin: string, id: string, body: Record<string, unknown>) =>
   reviewPATCH(jsonReq(`/api/registration/admin/payments/${id}`, body, { method: 'PATCH', cookie: admin }), ctx(id));
+const recordPayment = (admin: string | undefined, body: Record<string, unknown>) =>
+  adminPaymentsPOST(jsonReq('/api/registration/admin/payments', body, { cookie: admin }));
+const removeRecorded = (admin: string | undefined, id: string) =>
+  recordedDELETE(deleteReq(`/api/registration/admin/payments/${id}`, { cookie: admin }), ctx(id));
 const resetPassword = (admin: string, id: string, body: Record<string, unknown>) =>
   resetPOST(jsonReq(`/api/registration/admin/accounts/${id}/password`, body, { cookie: admin, headers: { 'x-real-ip': freshIp() } }), ctx(id));
 
@@ -185,6 +191,16 @@ async function storedPayment(accountId: string, over: Partial<NewPayment> = {}):
     id, account_id: accountId, method: 'cash', amount_cents: 1000, paid_on: '2026-06-01', reference: '', receipt_path: path,
     receipt_type: 'application/pdf', ...over,
   }, new Date());
+}
+
+/** The "Record a payment" form of the organiser (route 28): USD 20.00 in cash, paid today. */
+function recordBody(accountId: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { account_id: accountId, method: 'cash', amount: '20.00', paid_on: todayIn(new Date()), reference: 'Cash received at the training', ...over };
+}
+async function recorded(admin: string, accountId: string, over: Record<string, unknown> = {}): Promise<Payment> {
+  const res = await recordPayment(admin, recordBody(accountId, over));
+  assert.equal(res.status, 201, await res.clone().text());
+  return ((await res.json()) as { payment: Payment }).payment;
 }
 
 /** Registrations written straight into the store (letters only in the names, all different). */
@@ -761,8 +777,8 @@ describe('8. payments', () => {
     assert.equal('receipt_path' in payment, false);
     const record = await demo().payments.byId(payment.id);
     assert.ok(record);
-    assert.match(record.receipt_path, new RegExp(`^${s.id}/${payment.id}/[0-9a-f-]{36}\\.pdf$`));
-    const stored = demo().files.get(record.receipt_path);
+    assert.match(record.receipt_path ?? 'none', new RegExp(`^${s.id}/${payment.id}/[0-9a-f-]{36}\\.pdf$`));
+    const stored = demo().files.get(record.receipt_path ?? 'none');
     assert.equal(stored?.type, 'application/pdf');
     assert.deepEqual(new Uint8Array(stored?.bytes ?? []), PDF());
   });
@@ -1171,14 +1187,16 @@ describe('12. log-out', () => {
 // ---------------------------------------------------------------- 13
 
 describe('13. CSRF sweep', () => {
-  // 18 plus the two "New class code" routes (26, 27). Route 25, the simulator check, is called by the server of
-  // www.makexlebanon.com, which sends no Origin; its guard is the shared secret (design 3.5), tested in 19.
-  test('all 20 POST, PATCH and DELETE handlers refuse a foreign Origin, a missing Origin and a cross-site fetch (403)', async () => {
+  // 18, the two "New class code" routes (26, 27) and the two routes of the payments received outside the portal (28, 29).
+  // Route 25, the simulator check, is called by the server of www.makexlebanon.com, which sends no Origin; its guard is
+  // the shared secret (design 3.5), tested in 19.
+  test('all 22 POST, PATCH and DELETE handlers refuse a foreign Origin, a missing Origin and a cross-site fetch (403)', async () => {
     const s = await approvedSchool();
     const admin = await adminCookie();
     const drone = await category('drone');
     const student = await added(s.cookie, studentBody(drone.id));
     const payment = await sent(s.cookie);
+    const own = await recorded(admin, s.id);
     const cookie = `${s.cookie}; ${admin}`; // valid sessions: the Origin check comes first
     const patch = (path: string, body: unknown, o: ReqOptions) => jsonReq(path, body, { ...o, method: 'PATCH' });
     const handlers: [number, (o: ReqOptions) => Promise<Response>][] = [
@@ -1203,8 +1221,11 @@ describe('13. CSRF sweep', () => {
       // Class code per club: "New class code" for the club (26) and for the organiser (27).
       [26, (o) => classCodePOST(jsonReq('/api/registration/class-code', {}, o))],
       [27, (o) => adminClassCodePOST(jsonReq(`/api/registration/admin/accounts/${s.id}/class-code`, {}, o), ctx(s.id))],
+      // Payments received outside the portal: "Record a payment" (28) and "Remove" (29).
+      [28, (o) => adminPaymentsPOST(jsonReq('/api/registration/admin/payments', recordBody(s.id), o))],
+      [29, (o) => recordedDELETE(deleteReq(`/api/registration/admin/payments/${own.id}`, o), ctx(own.id))],
     ];
-    assert.deepEqual(handlers.map(([n]) => n), [1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27]);
+    assert.deepEqual(handlers.map(([n]) => n), [1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27, 28, 29]);
     const classCodeBefore = await demo().classCodes.get(s.id);
     for (const [n, call] of handlers) {
       const variants: Record<string, string | null>[] = [{ origin: 'https://evil.example' }, { origin: null }, { 'sec-fetch-site': 'cross-site' }];
@@ -1218,6 +1239,7 @@ describe('13. CSRF sweep', () => {
     assert.equal((await demo().accounts.list()).length, 1);
     assert.deepEqual(await demo().students.list(), [student]);
     assert.equal((await demo().payments.byId(payment.id))?.status, 'pending');
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id).sort(), [payment.id, own.id].sort(), 'none recorded, none removed');
     assert.equal((await category('drone')).active, true);
     assert.equal((await demo().settings.get()).bank_details, '');
     assert.equal(await demo().classCodes.get(s.id), classCodeBefore);
@@ -1437,11 +1459,12 @@ describe('16. production guard', () => {
 // ---------------------------------------------------------------- 17
 
 describe('17. auth sweep', () => {
-  test('routes 14–23: no cookie → 401; a valid school token in makex_reg_admin → 401', async () => {
+  test('routes 14–23, 28 and 29: no cookie → 401; a valid school token in makex_reg_admin → 401', async () => {
     const s = await approvedSchool();
     const drone = await category('drone');
     const student = await added(s.cookie, studentBody(drone.id));
     const payment = await sent(s.cookie);
+    const own = await recorded(await adminCookie(), s.id);
     const schoolToken = s.cookie.split('=')[1];
     const calls: [number, (cookie?: string) => Promise<Response>][] = [
       [14, (c) => getOverview(c)],
@@ -1455,6 +1478,8 @@ describe('17. auth sweep', () => {
       [21, (c) => adminStudentDELETE(deleteReq(`/api/registration/admin/students/${student.id}`, { cookie: c }), ctx(student.id))],
       [22, (c) => reviewPATCH(jsonReq(`/api/registration/admin/payments/${payment.id}`, { status: 'verified', note: '' }, { method: 'PATCH', cookie: c }), ctx(payment.id))],
       [23, (c) => adminReceiptGET(getReq(`/api/registration/admin/payments/${payment.id}/receipt`, { cookie: c }), ctx(payment.id))],
+      [28, (c) => recordPayment(c, recordBody(s.id))],
+      [29, (c) => removeRecorded(c, own.id)],
     ];
     for (const [n, call] of calls) {
       for (const cookie of [undefined, `makex_reg_admin=${schoolToken}`, `${s.cookie}`]) {
@@ -1464,6 +1489,7 @@ describe('17. auth sweep', () => {
       }
     }
     assert.equal((await demo().payments.byId(payment.id))?.status, 'pending');
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id).sort(), [payment.id, own.id].sort(), 'none recorded, none removed');
     assert.equal((await demo().accounts.byId(s.id))?.status, 'approved');
   });
 
@@ -1573,7 +1599,7 @@ describe('18. final review: lost answers, requests sent at the same moment, the 
     const { payment } = (await res.json()) as { payment: Payment };
     assert.equal('receipt_path' in payment, false, 'the storage path never goes to the browser');
     const record = await store.payments.byId(payment.id);
-    assert.ok(record && store.files.has(record.receipt_path), 'the saved payment keeps its receipt file');
+    assert.ok(record && store.files.has(record.receipt_path ?? 'none'), 'the saved payment keeps its receipt file');
     assert.equal(store.files.size, 1);
     assert.deepEqual(await store.attempts.since([receiptSlotKey(s.id)], new Date(0)), [], 'the slot is given back');
   });
@@ -1996,5 +2022,273 @@ describe('19. simulator sign-up: the check (route 25), codes on add, the fee dat
     assert.ok(a?.sim_consent_at);
     assert.equal(a?.sim_consent_at, a?.consent_at);
     assert.equal(a?.sim_fee_waived, false);
+  });
+});
+
+// ---------------------------------------------------------------- 20
+
+describe('20. payments received outside the portal: "Record a payment" (route 28) and "Remove" (route 29)', () => {
+  const NOT_READY = 'The database is not ready for payments received outside the portal: run supabase/payments-recorded.sql in '
+    + 'Supabase (see the README), then try again.';
+  const RECORDED = { error: 'You recorded this payment: it counts as verified. If it was a mistake, remove it.' };
+  const NOT_RECORDED = { error: 'Only a payment you recorded can be removed. Reject a payment that a school or club sent, with a note.' };
+  const NOT_FOUND = { error: 'This payment was not found.' };
+  const PAYMENT_KEYS = ['account_id', 'amount_cents', 'created_at', 'id', 'method', 'paid_on', 'receipt_type', 'reference', 'review_note',
+    'reviewed_at', 'status'];
+
+  test('an approved club: 201, verified from the start, no receipt; its fees, the overview and the simulator fee count it', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin, { org_type: 'club' });
+    const before = await dashboard(s.cookie);
+    assert.deepEqual([before.statement?.due_cents, before.statement?.access_cents, before.statement?.verified_cents], [2000, 2000, 0],
+      'the simulator fee alone');
+    const p = await recorded(admin, s.id);
+    assert.deepEqual(Object.keys(p).sort(), PAYMENT_KEYS, 'never the receipt path');
+    assert.deepEqual([p.account_id, p.method, p.amount_cents, p.paid_on, p.reference, p.receipt_type, p.status, p.review_note],
+      [s.id, 'cash', 2000, todayIn(new Date()), 'Cash received at the training', null, 'verified', null]);
+    assert.equal(p.reviewed_at, p.created_at, 'verified when recorded');
+    assert.equal((await demo().payments.byId(p.id))?.receipt_path, null);
+    const d = await dashboard(s.cookie);
+    assert.deepEqual(d.payments, [p], 'the club sees it in Fees & payments');
+    assert.deepEqual([d.statement?.verified_cents, d.statement?.pending_cents, d.statement?.balance_cents], [2000, 0, 0]);
+    assert.equal(simFeeCovered(d.account, d.statement?.verified_cents ?? 0), true);
+    const o = await overview(admin);
+    assert.deepEqual(o.payments, [p]);
+    assert.equal(o.schools.find((r) => r.account.id === s.id)?.statement.verified_cents, 2000);
+    assert.equal(o.totals.verified_cents, 2000);
+  });
+
+  test('a suspended account can be recorded too; it adds up with the payments the club sent; USD 5 does not cover the fee', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    await sent(s.cookie); // USD 120.50, waiting for review
+    assert.equal((await setStatus(s.id, 'suspended', admin)).status, 200);
+    const p = await recorded(admin, s.id, { amount: '5', method: 'whish', reference: '' });
+    assert.deepEqual([p.amount_cents, p.method, p.reference, p.status], [500, 'whish', '', 'verified']);
+    const row = (await overview(admin)).schools.find((r) => r.account.id === s.id);
+    assert.ok(row);
+    assert.deepEqual([row.statement.verified_cents, row.statement.pending_cents], [500, 12050]);
+    assert.equal(simFeeCovered(row.account, row.statement.verified_cents), false);
+  });
+
+  test('the account: unknown, malformed or missing → 400 on account_id; pending or rejected → 400; nothing is stored', async () => {
+    const admin = await adminCookie();
+    for (const account_id of [randomUUID(), 'not-a-uuid', '', 42, null, undefined, [randomUUID()], { id: randomUUID() }]) {
+      const res = await recordPayment(admin, recordBody('', { account_id }));
+      assert.equal(res.status, 400, JSON.stringify(account_id));
+      assert.deepEqual(await bodyOf(res), { error: 'Choose the school or club.', field: 'account_id' });
+    }
+    const pending = await signUp();
+    const rejected = await signUp();
+    assert.equal((await setStatus(rejected.id, 'rejected', admin)).status, 200);
+    for (const a of [pending, rejected]) {
+      const res = await recordPayment(admin, recordBody(a.id));
+      assert.equal(res.status, 400);
+      // with field account_id: the window reloads, so the page behind shows the account's status (review finding)
+      assert.deepEqual(await bodyOf(res), {
+        error: 'Approve this school or club first: only an approved or suspended account has fees to pay.', field: 'account_id',
+      });
+    }
+    assert.deepEqual(await demo().payments.list(), []);
+  });
+
+  test('field errors → 400 with the field, as on the payment form; every other key is ignored', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const AMOUNT = 'Enter the amount in numbers only, for example 120 or 120.50 (at most one million).';
+    const PAID_ON = 'Enter the date of the payment (from 1 January 2026 to today).';
+    const cases: [Record<string, unknown>, string, string][] = [
+      [{ method: 'gold' }, 'method', 'Choose how you paid.'],
+      [{ method: undefined }, 'method', 'Choose how you paid.'],
+      [{ amount: '0' }, 'amount', AMOUNT],
+      [{ amount: '-5' }, 'amount', AMOUNT],
+      [{ amount: 'twenty' }, 'amount', AMOUNT],
+      [{ amount: '1000000.01' }, 'amount', AMOUNT],
+      [{ amount: undefined }, 'amount', AMOUNT],
+      [{ paid_on: '2099-01-01' }, 'paid_on', PAID_ON],
+      [{ paid_on: '2025-12-31' }, 'paid_on', PAID_ON],
+      [{ paid_on: '' }, 'paid_on', PAID_ON],
+      [{ reference: 'x'.repeat(101) }, 'reference', 'The reference can have at most 100 characters.'],
+    ];
+    for (const [over, field, error] of cases) {
+      const res = await recordPayment(admin, recordBody(s.id, over));
+      assert.equal(res.status, 400, JSON.stringify(over));
+      assert.deepEqual(await bodyOf(res), { error, field });
+    }
+    assert.deepEqual(await demo().payments.list(), []);
+    const planted = randomUUID();
+    const p = await recorded(admin, s.id, { status: 'pending', receipt_path: `${s.id}/${planted}/${planted}.pdf`,
+      receipt_type: 'application/pdf', review_note: 'planted', reviewed_at: null, created_at: '2026-01-01T00:00:00.000Z', amount_cents: 1 });
+    assert.deepEqual([p.status, p.receipt_type, p.review_note, p.amount_cents], ['verified', null, null, 2000]);
+    assert.notEqual(p.created_at, '2026-01-01T00:00:00.000Z');
+    assert.equal((await demo().payments.byId(p.id))?.receipt_path, null);
+  });
+
+  test('the id from the window: pressed again after a lost answer → the payment already saved, once; the id of any other payment → 409', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const id = randomUUID();
+    const first = await recorded(admin, s.id, { id });
+    assert.equal(first.id, id, 'the id the window made');
+    const again = await recorded(admin, s.id, { id, amount: '25', method: 'omt' }); // pressed again, even after a change
+    assert.deepEqual(again, first, 'the payment already saved, not a second one');
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id), [id]);
+    assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 2000);
+    // the id of another account's recorded payment, or of a payment that a club sent: 409, and nothing changes
+    const other = await approvedSchool(admin);
+    const theirs = await sent(s.cookie);
+    for (const [accountId, clashId] of [[other.id, id], [s.id, theirs.id], [other.id, theirs.id]]) {
+      const { value: res } = await quietly(() => recordPayment(admin, recordBody(accountId, { id: clashId })));
+      assert.equal(res.status, 409, `${accountId === s.id ? 'same' : 'other'} account, ${clashId === id ? 'recorded' : 'sent'} payment`);
+      assert.deepEqual(await bodyOf(res), { error: 'This record already exists.' });
+    }
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id).sort(), [id, theirs.id].sort());
+    assert.equal((await demo().payments.byId(theirs.id))?.status, 'pending');
+    assert.equal((await demo().payments.byId(id))?.account_id, s.id);
+    // an id that is not a UUID in lower case is ignored: a new one is made each time
+    const made: string[] = [];
+    for (const bad of ['not-a-uuid', id.toUpperCase(), ` ${id}`, 42, null, '']) {
+      const p = await recorded(admin, other.id, { id: bad });
+      assert.match(p.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, String(bad));
+      made.push(p.id);
+    }
+    assert.equal(new Set([...made, id]).size, made.length + 1);
+  });
+
+  test('pressed again while the saved payment cannot be read: 500 (the window says to press again), then the payment, once', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const id = randomUUID();
+    const first = await recorded(admin, s.id, { id });
+    const store = demo();
+    const byId = store.payments.byId;
+    store.payments.byId = async () => { throw new Error('read timed out'); };
+    try {
+      const { value: res, logged } = await quietly(() => recordPayment(admin, recordBody(s.id, { id })));
+      assert.equal(res.status, 500);
+      assert.deepEqual(await bodyOf(res), { error: 'Something went wrong. Please try again.' });
+      assert.ok(logged.some((l) => l.includes('payment record: the payment could not be read after the insert failed')), logged.join('\n'));
+      assert.equal(logged.some((l) => l.includes('read timed out')), false, 'the read error itself is not logged');
+    } finally {
+      store.payments.byId = byId;
+    }
+    assert.deepEqual(await recorded(admin, s.id, { id }), first);
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id), [id]);
+  });
+
+  test('a recorded payment has no receipt: both receipt links answer 404 with a sentence that says why', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const p = await recorded(admin, s.id);
+    const org = await adminReceiptGET(getReq(`/api/registration/admin/payments/${p.id}/receipt`, { cookie: admin }), ctx(p.id));
+    assert.equal(org.status, 404);
+    assert.deepEqual(await bodyOf(org), { error: 'This payment has no receipt: you recorded it (paid outside the portal).' });
+    const club = await openReceipt(s.cookie, p.id);
+    assert.equal(club.status, 404);
+    assert.deepEqual(await bodyOf(club), { error: 'This payment has no receipt: MakeX Lebanon recorded it (paid outside the portal).' });
+    const other = await approvedSchool(admin);
+    const theirs = await openReceipt(other.cookie, p.id);
+    assert.equal(theirs.status, 404);
+    assert.deepEqual(await bodyOf(theirs), NOT_FOUND, 'another club learns nothing more');
+  });
+
+  test('route 22 does not review it: verify or reject → 400 and it stays verified; a payment the club sent is reviewed as before', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const p = await recorded(admin, s.id);
+    const stored = await demo().payments.byId(p.id);
+    for (const body of [{ status: 'rejected', note: 'No receipt.' }, { status: 'verified', note: '' }]) {
+      const res = await review(admin, p.id, body);
+      assert.equal(res.status, 400, body.status);
+      assert.deepEqual(await bodyOf(res), RECORDED);
+    }
+    assert.deepEqual(await demo().payments.byId(p.id), stored);
+    const theirs = await sent(s.cookie);
+    const res = await review(admin, theirs.id, { status: 'verified', note: '' });
+    assert.equal(res.status, 200);
+    assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 2000 + 12050);
+  });
+
+  test('route 29 removes a recorded payment only: 200 and gone; a payment the club sent → 400 and kept; unknown → 404', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const p = await recorded(admin, s.id);
+    const theirs = await sent(s.cookie);
+    const kept = await removeRecorded(admin, theirs.id);
+    assert.equal(kept.status, 400);
+    assert.deepEqual(await bodyOf(kept), NOT_RECORDED);
+    assert.equal((await demo().payments.byId(theirs.id))?.status, 'pending');
+    assert.equal((await review(admin, theirs.id, { status: 'verified', note: '' })).status, 200);
+    const verifiedKept = await removeRecorded(admin, theirs.id);
+    assert.equal(verifiedKept.status, 400, 'verified or not, a payment the club sent is never removed');
+    assert.deepEqual(await bodyOf(verifiedKept), NOT_RECORDED);
+    const res = await removeRecorded(admin, p.id);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await bodyOf(res), { ok: true });
+    assert.equal(await demo().payments.byId(p.id), null);
+    const d = await dashboard(s.cookie);
+    assert.deepEqual(d.payments.map((x) => x.id), [theirs.id]);
+    assert.equal(d.statement?.verified_cents, 12050);
+    for (const id of [p.id, randomUUID(), 'not-a-uuid']) {
+      const gone = await removeRecorded(admin, id);
+      assert.equal(gone.status, 404, id);
+      assert.deepEqual(await bodyOf(gone), NOT_FOUND);
+    }
+    // removed by another request between the read and the delete
+    const q = await recorded(admin, s.id);
+    const store = demo();
+    const original = store.payments.removeRecorded;
+    store.payments.removeRecorded = async () => false;
+    try {
+      const raced = await removeRecorded(admin, q.id);
+      assert.equal(raced.status, 404);
+      assert.deepEqual(await bodyOf(raced), NOT_FOUND);
+    } finally {
+      store.payments.removeRecorded = original;
+    }
+  });
+
+  test('a record that was saved but whose answer was lost → 201 once; one that was not saved → 500 and nothing stored', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const store = demo();
+    const original = store.payments.record;
+    store.payments.record = async (...args: Parameters<typeof original>) => {
+      await original.apply(store.payments, args);
+      throw new Error('payment record: timeout');
+    };
+    try {
+      const res = await recordPayment(admin, recordBody(s.id));
+      assert.equal(res.status, 201);
+      const p = ((await res.json()) as { payment: Payment }).payment;
+      assert.deepEqual(Object.keys(p).sort(), PAYMENT_KEYS);
+      assert.deepEqual(await demo().payments.list(), [p]);
+      store.payments.record = async () => { throw new Error('payment record: timeout'); };
+      const { value: lost, logged } = await quietly(() => recordPayment(admin, recordBody(s.id)));
+      assert.equal(lost.status, 500);
+      assert.deepEqual(await bodyOf(lost), { error: 'Something went wrong. Please try again.' });
+      assert.deepEqual(logged, ['[registration] payment record: timeout']);
+    } finally {
+      store.payments.record = original;
+    }
+    assert.equal((await demo().payments.list()).length, 1);
+  });
+
+  test('before supabase/payments-recorded.sql: 503 with the file to run and nothing stored; the rest works as before', async () => {
+    resetDemoStore({ recordedPayments: false });
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const { value: res, logged } = await quietly(() => recordPayment(admin, recordBody(s.id)));
+    assert.equal(res.status, 503);
+    assert.deepEqual(await bodyOf(res), { error: NOT_READY });
+    assert.deepEqual(logged, [`[registration] ${NOT_READY}`]);
+    assert.deepEqual(await demo().payments.list(), []);
+    const theirs = await sent(s.cookie);
+    assert.equal((await review(admin, theirs.id, { status: 'verified', note: '' })).status, 200);
+    const kept = await removeRecorded(admin, theirs.id);
+    assert.equal(kept.status, 400);
+    assert.deepEqual(await bodyOf(kept), NOT_RECORDED);
+    assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 12050);
+    assert.equal((await overview(admin)).totals.verified_cents, 12050);
   });
 });

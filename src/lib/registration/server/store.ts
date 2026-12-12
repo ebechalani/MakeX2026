@@ -18,7 +18,8 @@ export type NewAccount = Omit<AccountRecord, 'id' | 'status' | 'status_changed_a
   | 'sim_consent_at'>;
 export interface SessionRow { token_hash: string; kind: SessionKind; account_id: string | null; expires_at: string }
 export interface SessionWithAccount extends SessionRow { account: Account | null }
-export interface PaymentRecord extends Payment { receipt_path: string }
+/** receipt_path null: a payment recorded by the organiser (paid outside the portal, supabase/payments-recorded.sql). */
+export interface PaymentRecord extends Payment { receipt_path: string | null }
 /** The student row of a simulator code and the account fields the check needs (design 3.2, students.bySimCode). */
 export interface SimCodeOwner {
   id: string; account_id: string;
@@ -31,7 +32,11 @@ export interface ClassCodeOwner { account_id: string; account: SimCodeOwner['acc
  * has no student (student_id null): one per account, simulator and day.
  */
 export interface SimUseRow { student_id: string | null; account_id: string; game: string; used_on: string }
-export type NewPayment = Pick<PaymentRecord, 'id' | 'account_id' | 'method' | 'amount_cents' | 'paid_on' | 'reference' | 'receipt_path' | 'receipt_type'>;
+export type NewPayment = Pick<PaymentRecord, 'id' | 'account_id' | 'method' | 'amount_cents' | 'paid_on' | 'reference'> & {
+  receipt_path: string; receipt_type: ReceiptType;
+};
+/** A payment the organiser records for a school or club that paid outside the portal: no receipt, verified at once. */
+export type RecordedPayment = Pick<Payment, 'id' | 'account_id' | 'method' | 'amount_cents' | 'paid_on' | 'reference'>;
 export interface ReceiptStore {
   put(path: string, bytes: Buffer, type: ReceiptType): Promise<void>;
   link(path: string, seconds: number): Promise<string>; // absolute signed https URL, or (memory) '/api/registration/demo-receipt?token=…'
@@ -88,6 +93,11 @@ export interface Store {
     byId(id: string): Promise<PaymentRecord | null>;                    // WITH receipt_path
     insert(row: NewPayment, now: Date): Promise<Payment>;               // always 'pending'
     review(id: string, status: Exclude<PaymentStatus, 'pending'>, note: string | null, now: Date): Promise<Payment | null>;
+    // Recorded by the organiser (supabase/payments-recorded.sql): no receipt, 'verified' with reviewed_at = now, no note.
+    // Before that file, NotSetUpError (the receipt columns are NOT NULL). removeRecorded deletes only a payment without a
+    // receipt: false when there is none with this id.
+    record(row: RecordedPayment, now: Date): Promise<Payment>;
+    removeRecorded(id: string): Promise<boolean>;
   };
   receipts: ReceiptStore;
 }

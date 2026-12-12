@@ -306,9 +306,12 @@ export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[
   for (const o of all) {
     if (o.id === p.id) continue;
     const otherRef = o.reference.trim().toLowerCase();
-    if (ref !== '' && otherRef !== '' && ref === otherRef) out.push({ kind: 'same_reference', other: o });
+    // A payment the organiser recorded has no receipt, and its reference is a note ("cash received at the training"): it
+    // is never compared by reference, and the same amount and date make it a possible duplicate whatever the references.
+    const recorded = p.receipt_type === null || o.receipt_type === null;
+    if (!recorded && ref !== '' && otherRef !== '' && ref === otherRef) out.push({ kind: 'same_reference', other: o });
     else if (o.account_id === p.account_id && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
-      && (ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
+      && (recorded || ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
   }
   return out;
 }
@@ -335,6 +338,15 @@ export function searchMatches(query: string, texts: string[], phones: string[]):
  */
 export function simFeeCentsOf(a: Pick<Account, 'status' | 'sim_fee_waived'>): number {
   return !a.sim_fee_waived && (a.status === 'approved' || a.status === 'suspended') ? FEE_CENTS : 0;
+}
+
+/**
+ * Whether the simulator fee of an account is covered: it owes none (simFeeCentsOf), or USD 20 or more is verified, the
+ * payments the organiser recorded for money received outside the portal included (they are verified from the start).
+ * Step 2A stops the codes of an account whose fee is not covered after its last day.
+ */
+export function simFeeCovered(a: Pick<Account, 'status' | 'sim_fee_waived'>, verifiedCents: number): boolean {
+  return simFeeCentsOf(a) === 0 || verifiedCents >= FEE_CENTS;
 }
 
 /**

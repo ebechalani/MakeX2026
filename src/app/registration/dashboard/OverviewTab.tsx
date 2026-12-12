@@ -2,11 +2,11 @@
 
 // The school's first screen: how many students, categories and teams it registered, then its students by category with
 // their teams. No money here: the organiser asked for a first screen about the students, with the fees in their own tab
-// (Fees & payments, FeesSummary.tsx). A rejected payment that no later receipt answered is shown first, with its note,
-// because the school must send the receipt again (UX review 1b). With no student yet, the way to add one comes first.
+// (Fees & payments, FeesSummary.tsx). A rejected payment that nothing answered since is shown first, with its note,
+// because the school must send the receipt again (UX review 1b), unless nothing is left to pay. With no student yet, the way to add one comes first.
 import { quotedNote } from '@/lib/registration/format';
 import { categoryRoster, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
-import type { Payment, SchoolDashboard } from '@/lib/registration/types';
+import type { Payment, SchoolDashboard, Statement } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 
@@ -37,10 +37,21 @@ const TEAMS = 'mt-0.5 text-xs text-white/60 wrap-anywhere';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** Rejected payments sent before any later receipt: once the school sends a receipt after the rejection, it is answered. */
-export function unansweredRejections(payments: Payment[]): Payment[] {
+/**
+ * The rejected payments whose receipt the school is asked to send again. None when nothing is left to pay and every
+ * registration has its price: there is nothing to send. Otherwise a rejection is answered once the school sends a receipt
+ * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt): payments recorded
+ * after the receipt was sent that add up to its amount or more (in whichever order the cash was recorded and the receipt
+ * rejected, and also after "Change decision"), or one recorded with the same amount and date (the receipt was a copy of
+ * it). A smaller recorded payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
+ */
+export function unansweredRejections(payments: Payment[], statement: Statement | null): Payment[] {
+  if (statement !== null && statement.balance_cents <= 0 && statement.unpriced_students === 0) return [];
+  const recorded = payments.filter((q) => q.receipt_type === null);
   return payments.filter((p) => p.status === 'rejected'
-    && !payments.some((q) => q.id !== p.id && q.created_at > (p.reviewed_at ?? p.created_at)));
+    && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at))
+    && !recorded.some((q) => q.amount_cents === p.amount_cents && q.paid_on === p.paid_on)
+    && recorded.filter((q) => q.created_at > p.created_at).reduce((sum, q) => sum + q.amount_cents, 0) < p.amount_cents);
 }
 
 /** The notice of the rejected payments, without their amounts: the money is in Fees & payments. */
@@ -93,7 +104,7 @@ export default function OverviewTab({ data, onAddFirst, onShowPayments }: {
   const openIds = new Set(data.categories.filter((c) => c.active).map((c) => c.id));
   const openNote = data.window.open && openIds.size > 0 && roster.rows.every((r) => openIds.has(r.category_id))
     ? `of the ${plural(openIds.size, 'open category', 'open categories')}` : undefined;
-  const rejected = unansweredRejections(data.payments);
+  const rejected = unansweredRejections(data.payments, data.statement);
   const totalNote = severalNote(roster, 'total');
 
   return (

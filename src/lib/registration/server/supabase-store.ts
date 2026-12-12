@@ -122,7 +122,8 @@ function simAccount(a: Row): SimCodeOwner['account'] {
 function toPayment(r: Row): Payment {
   return {
     id: text(r.id), account_id: text(r.account_id), method: text(r.method) as PaymentMethod, amount_cents: Number(r.amount_cents),
-    paid_on: text(r.paid_on), reference: text(r.reference), receipt_type: text(r.receipt_type) as ReceiptType,
+    paid_on: text(r.paid_on), reference: text(r.reference),
+    receipt_type: r.receipt_type === null || r.receipt_type === undefined ? null : text(r.receipt_type) as ReceiptType, // null: recorded
     status: text(r.status) as PaymentStatus, review_note: textOrNull(r.review_note), reviewed_at: textOrNull(r.reviewed_at),
     created_at: text(r.created_at),
   };
@@ -417,7 +418,7 @@ export function supabaseStore(db: SupabaseClient): Store {
         const { data, error } = await db.from('reg_payments').select(`${PAYMENT_COLUMNS}, receipt_path`).eq('id', id).maybeSingle();
         check(error, 'payment lookup');
         if (!data) return null;
-        const record: PaymentRecord = { ...toPayment(data as Row), receipt_path: text((data as Row).receipt_path) };
+        const record: PaymentRecord = { ...toPayment(data as Row), receipt_path: textOrNull((data as Row).receipt_path) };
         return record;
       },
       async insert(row, now) {
@@ -434,6 +435,23 @@ export function supabaseStore(db: SupabaseClient): Store {
           .eq('id', id).select(PAYMENT_COLUMNS).maybeSingle();
         check(error, 'payment review');
         return data ? toPayment(data as Row) : null;
+      },
+      async record(row, now) {
+        const at = now.toISOString();
+        const { data, error } = await db.from('reg_payments').insert({
+          id: row.id, account_id: row.account_id, method: row.method, amount_cents: row.amount_cents, paid_on: row.paid_on,
+          reference: row.reference, receipt_path: null, receipt_type: null, status: 'verified', reviewed_at: at, created_at: at,
+        }).select(PAYMENT_COLUMNS).single();
+        // Before supabase/payments-recorded.sql the receipt columns are NOT NULL: the file was not run.
+        if (error?.code === '23502') throw new NotSetUpError(`payment record: ${error.message}`);
+        check(error, 'payment record');
+        return toPayment(data as Row);
+      },
+      async removeRecorded(id) {
+        if (!isUuid(id)) return false;
+        const { data, error } = await db.from('reg_payments').delete().eq('id', id).is('receipt_path', null).select('id');
+        check(error, 'payment remove');
+        return (data ?? []).length > 0;
       },
     },
 
