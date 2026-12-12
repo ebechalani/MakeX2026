@@ -300,29 +300,60 @@ export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name
 export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | 'same_amount'; other: Payment };
 
 /**
+ * A reference without the dates and amounts a note may hold: digits joined by a slash, a dot or a comma ("18/11/2026",
+ * "USD 120.50", "1,800,000 LBP"; also the Arabic decimal and thousands signs) are not the number of a transfer. Arabic
+ * digits are 0-9.
+ */
+const withoutDatesAndAmounts = (reference: string) =>
+  toAsciiDigits(reference ?? '').replace(/[0-9]+(?:[/.,\u066B\u066C][0-9]+)+/g, ' ');
+
+/**
  * The reference of a payment as the number of one transfer or receipt, so that the ways of typing one number compare
  * equal: with 5 digits or more, its digits only ("OMT 012 3456" and "Ref: 0123456"); with fewer, its letters and digits in
- * lower case ("TRX-4411" and "trx 4411", but not "4411"). Arabic digits are 0-9. '' when it has no digit, for a note such
- * as "cash received at the training" names no transfer.
+ * lower case ("TRX-4411" and "trx 4411", but not "4411"). Its dates and amounts do not count (withoutDatesAndAmounts).
+ * '' when no digit is left, for a note such as "cash received at the training" or "paid on 18/11" names no transfer.
  */
 export function paymentNumber(reference: string): string {
-  const r = toAsciiDigits(reference ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const r = withoutDatesAndAmounts(reference).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   const digits = r.replace(/[^0-9]/g, '');
   return digits.length >= 5 ? digits : digits === '' ? '' : r;
 }
 
+/** The digits of a reference, without its dates and amounts. */
+const referenceDigits = (reference: string) => withoutDatesAndAmounts(reference).replace(/[^0-9]/g, '');
+
 /**
- * Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or
- * equal). A payment the organiser recorded has no receipt, and its reference is a note ("cash received at the training")
- * or the number of a transfer whose receipt the club did not send here. So it is compared by reference with the receipts
- * of its own school only, when that reference is a number (paymentNumber), never across schools or with another recorded
- * payment. Next to a receipt of its school, the same amount and date make it a possible duplicate whatever the
- * references, and so does the same amount on another date: the payment form and the record window both start on today,
- * so a club's copy often has another date.
+ * Two references name the same transfer or receipt: the same number (paymentNumber), or numbers of 5 digits or more of
+ * which one holds the other, for a number written inside a longer note ("OMT 012 3456 received at the office, USD 120"
+ * and "Ref: 0123456").
+ */
+export function sameTransferNumber(a: string, b: string): boolean {
+  const number = paymentNumber(a);
+  if (number !== '' && number === paymentNumber(b)) return true;
+  const x = referenceDigits(a), y = referenceDigits(b);
+  return x.length >= 5 && y.length >= 5 && (x.includes(y) || y.includes(x));
+}
+
+/**
+ * Two references that name two different transfers: both hold 5 digits or more, and neither holds the other's. A shorter
+ * number, a date or an amount ("18/11/2026", "USD 120.50"), or a note with no digit tells nothing.
+ */
+export function otherTransferNumber(a: string, b: string): boolean {
+  const x = referenceDigits(a), y = referenceDigits(b);
+  return x.length >= 5 && y.length >= 5 && !x.includes(y) && !y.includes(x);
+}
+
+/**
+ * Organiser warnings: the same reference anywhere (in one school, also the same number typed another way:
+ * sameTransferNumber), or the same amount and date in one school (a reference missing or equal). A payment the organiser
+ * recorded has no receipt, and its reference is a note ("cash received at the training") or the number of a transfer
+ * whose receipt the club did not send here. So it is compared by number with the receipts of its own school only, never
+ * across schools or with another recorded payment. Next to a receipt of its school, the same amount and date make it a
+ * possible duplicate whatever the references, and so does the same amount on another date: the payment form and the
+ * record window both start on today, so a club's copy often has another date.
  */
 export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[] {
   const ref = p.reference.trim().toLowerCase();
-  const number = paymentNumber(p.reference);
   const out: PaymentLookalike[] = [];
   for (const o of all) {
     if (o.id === p.id) continue;
@@ -331,8 +362,8 @@ export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[
     const recorded = p.receipt_type === null || o.receipt_type === null;
     const receiptAndRecorded = (p.receipt_type === null) !== (o.receipt_type === null); // one of each
     const sameReference = recorded
-      ? receiptAndRecorded && sameSchool && number !== '' && number === paymentNumber(o.reference)
-      : ref !== '' && ref === otherRef;
+      ? receiptAndRecorded && sameSchool && sameTransferNumber(p.reference, o.reference)
+      : (ref !== '' && ref === otherRef) || (sameSchool && sameTransferNumber(p.reference, o.reference));
     if (sameReference) out.push({ kind: 'same_reference', other: o });
     else if (sameSchool && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
       && (recorded || ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
