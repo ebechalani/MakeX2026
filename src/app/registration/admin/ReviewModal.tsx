@@ -17,16 +17,20 @@ import type { AdminNotice } from './page';
 /** The receipt route of the organiser (a 303 to a short-lived link). */
 export const receiptHref = (id: string) => `/api/registration/admin/payments/${id}/receipt`;
 
-/** The amber warnings of a payment: the same reference anywhere, or the same amount and date in the same school. */
+/**
+ * The amber warnings of a payment: the same reference anywhere, or the same amount and date in the same school; next to a
+ * payment you recorded, the same reference or the same amount in the same school (paymentLookalikes).
+ */
 export function lookalikeLines(p: Payment, data: AdminOverview): string[] {
   return paymentLookalikes(p, data.payments).map(({ kind, other }) => {
+    const recorded = other.receipt_type === null ? `the payment you recorded on ${formatDateTime(other.created_at)}` : null;
     const when = `${formatDateTime(other.created_at)} (${PAYMENT_STATUS_LABELS[other.status]})`;
     if (kind === 'same_reference') {
+      if (recorded) return `Same reference as ${recorded}.`;
       const otherOrg = data.accounts.find((a) => a.id === other.account_id)?.org_name ?? 'another school';
       return `Same reference as the payment of ${otherOrg} sent on ${when}.`;
     }
-    if (other.receipt_type === null) return `Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(other.created_at)}.`;
-    return `Possible duplicate: same amount and date as the payment sent on ${when}.`;
+    return `Possible duplicate: ${kind === 'same_amount' ? 'same amount' : 'same amount and date'} as ${recorded ?? `the payment sent on ${when}`}.`;
   });
 }
 

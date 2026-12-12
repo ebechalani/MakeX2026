@@ -1,5 +1,6 @@
 // The one way the pages talk to the server (design 5.2). It never redirects by itself: each page decides what a 401
-// means (section 5, "Session end"). The cookies are HttpOnly; the browser sends them, and Origin, on its own.
+// means (section 5, "Session end"). The cookies are HttpOnly; the browser sends them, and Origin, on its own. With
+// timeoutMs, a request that has not answered in full by then is given up, and ends like a lost connection (status 0).
 
 export type ApiResult<T> =
   | { ok: true; status: number; data: T }
@@ -7,29 +8,39 @@ export type ApiResult<T> =
 
 const GENERIC = 'Something went wrong. Please try again.';
 const OFFLINE = 'Could not reach the server. Check your connection and try again.';
+const TOO_LONG = 'The server did not answer in time. Check your connection and try again.';
 
 export async function api<T>(
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; json?: unknown; form?: FormData } = {},
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; json?: unknown; form?: FormData; timeoutMs?: number } = {},
 ): Promise<ApiResult<T>> {
-  const { method = 'GET', json, form } = options;
+  const { method = 'GET', json, form, timeoutMs } = options;
+  const giveUp = timeoutMs === undefined ? null : new AbortController();
+  const timer = giveUp === null ? undefined : setTimeout(() => giveUp.abort(), timeoutMs);
   let res: Response;
-  try {
-    res = await fetch(path, {
-      method,
-      headers: json !== undefined ? { 'content-type': 'application/json' } : undefined,
-      body: json !== undefined ? JSON.stringify(json) : form,
-      credentials: 'same-origin',
-      cache: 'no-store',
-    });
-  } catch {
-    return { ok: false, status: 0, error: OFFLINE };
-  }
   let body: unknown = null;
   try {
-    body = await res.json();
-  } catch {
-    body = null; // not JSON, for example a proxy's error page
+    try {
+      res = await fetch(path, {
+        method,
+        headers: json !== undefined ? { 'content-type': 'application/json' } : undefined,
+        body: json !== undefined ? JSON.stringify(json) : form,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: giveUp?.signal,
+      });
+    } catch {
+      return { ok: false, status: 0, error: giveUp?.signal.aborted ? TOO_LONG : OFFLINE };
+    }
+    try {
+      body = await res.json();
+    } catch {
+      // given up while the answer came in: whether it was done is unknown
+      if (giveUp?.signal.aborted) return { ok: false, status: 0, error: TOO_LONG };
+      body = null; // not JSON, for example a proxy's error page
+    }
+  } finally {
+    clearTimeout(timer);
   }
   if (!res.ok) {
     const b = (body !== null && typeof body === 'object' ? body : {}) as { error?: unknown; field?: unknown };

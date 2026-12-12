@@ -40,18 +40,51 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 /**
  * The rejected payments whose receipt the school is asked to send again. None when nothing is left to pay and every
  * registration has its price: there is nothing to send. Otherwise a rejection is answered once the school sends a receipt
- * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt): payments recorded
- * after the receipt was sent that add up to its amount or more (in whichever order the cash was recorded and the receipt
- * rejected, and also after "Change decision"), or one recorded with the same amount and date (the receipt was a copy of
- * it). A smaller recorded payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
+ * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt). Each recorded payment
+ * answers one receipt only, the oldest receipt first; the same receipt sent twice (same amount, date, method and
+ * reference) counts once:
+ * - first the copies: a payment recorded before the receipt was sent, with its amount and its method or date (the receipt
+ *   was a copy of it; both forms start on today, so a copy often has another date);
+ * - then that money paid another way: payments recorded after the receipt was sent, one of exactly its amount, else the
+ *   oldest ones that add up to its amount or more (in whichever order the cash was recorded and the receipt rejected, and
+ *   also after "Change decision").
+ * A smaller recorded payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
  */
 export function unansweredRejections(payments: Payment[], statement: Statement | null): Payment[] {
   if (statement !== null && statement.balance_cents <= 0 && statement.unpriced_students === 0) return [];
-  const recorded = payments.filter((q) => q.receipt_type === null);
-  return payments.filter((p) => p.status === 'rejected'
-    && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at))
-    && !recorded.some((q) => q.amount_cents === p.amount_cents && q.paid_on === p.paid_on)
-    && recorded.filter((q) => q.created_at > p.created_at).reduce((sum, q) => sum + q.amount_cents, 0) < p.amount_cents);
+  const oldestFirst = (a: Payment, b: Payment) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+  const waiting = payments.filter((p) => p.status === 'rejected'
+    && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at)))
+    .sort(oldestFirst);
+  const unused = payments.filter((q) => q.receipt_type === null).sort(oldestFirst);
+  const ref = (p: Payment) => p.reference.trim().toLowerCase();
+  const answered = new Set<string>();
+  const answer = (p: Payment, used: Payment[]) => {
+    for (const q of used) unused.splice(unused.indexOf(q), 1);
+    for (const x of waiting) {
+      if (x.amount_cents === p.amount_cents && x.paid_on === p.paid_on && x.method === p.method && ref(x) === ref(p)) answered.add(x.id);
+    }
+  };
+  for (const p of waiting) {
+    if (answered.has(p.id)) continue;
+    const copy = unused.find((q) => q.created_at < p.created_at && q.amount_cents === p.amount_cents
+      && (q.method === p.method || q.paid_on === p.paid_on));
+    if (copy) answer(p, [copy]);
+  }
+  for (const p of waiting) {
+    if (answered.has(p.id)) continue;
+    const after = unused.filter((q) => q.created_at > p.created_at);
+    const exact = after.find((q) => q.amount_cents === p.amount_cents);
+    const used: Payment[] = exact ? [exact] : [];
+    let sum = exact ? exact.amount_cents : 0;
+    for (const q of exact ? [] : after) {
+      if (sum >= p.amount_cents) break;
+      used.push(q);
+      sum += q.amount_cents;
+    }
+    if (sum >= p.amount_cents) answer(p, used);
+  }
+  return payments.filter((p) => waiting.includes(p) && !answered.has(p.id));
 }
 
 /** The notice of the rejected payments, without their amounts: the money is in Fees & payments. */

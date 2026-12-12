@@ -297,21 +297,29 @@ export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name
     && (normName(e.first_name) === first || normName(e.last_name) === last) && !sameStudent(e, candidate)) ?? null;
 }
 
-export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date'; other: Payment };
+export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | 'same_amount'; other: Payment };
 
-/** Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or equal). */
+/**
+ * Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or
+ * equal). A payment the organiser recorded has no receipt, and its reference is a note ("cash received at the training")
+ * or the number of a transfer whose receipt the club did not send here. So it is compared by reference with the receipts
+ * of its own school only, never across schools or with another recorded payment. Next to a receipt of its school, the
+ * same amount and date make it a possible duplicate whatever the references, and so does the same amount on another
+ * date: the payment form and the record window both start on today, so a club's copy often has another date.
+ */
 export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[] {
   const ref = p.reference.trim().toLowerCase();
   const out: PaymentLookalike[] = [];
   for (const o of all) {
     if (o.id === p.id) continue;
     const otherRef = o.reference.trim().toLowerCase();
-    // A payment the organiser recorded has no receipt, and its reference is a note ("cash received at the training"): it
-    // is never compared by reference, and the same amount and date make it a possible duplicate whatever the references.
+    const sameSchool = o.account_id === p.account_id;
     const recorded = p.receipt_type === null || o.receipt_type === null;
-    if (!recorded && ref !== '' && otherRef !== '' && ref === otherRef) out.push({ kind: 'same_reference', other: o });
-    else if (o.account_id === p.account_id && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
+    const receiptAndRecorded = (p.receipt_type === null) !== (o.receipt_type === null); // one of each
+    if (ref !== '' && ref === otherRef && (!recorded || (receiptAndRecorded && sameSchool))) out.push({ kind: 'same_reference', other: o });
+    else if (sameSchool && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
       && (recorded || ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
+    else if (sameSchool && receiptAndRecorded && o.amount_cents === p.amount_cents) out.push({ kind: 'same_amount', other: o });
   }
   return out;
 }

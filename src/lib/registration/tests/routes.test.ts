@@ -2155,6 +2155,28 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     assert.equal(new Set([...made, id]).size, made.length + 1);
   });
 
+  test('pressed again after the account was rejected meanwhile: the payment of the first press (201); any other id: 400 (third review, finding W1)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const id = randomUUID();
+    const first = await recorded(admin, s.id, { id });
+    const theirs = await sent(s.cookie);
+    const other = await approvedSchool(admin);
+    const elsewhere = await recorded(admin, other.id);
+    assert.equal((await setStatus(s.id, 'rejected', admin)).status, 200);
+    const again = await recordPayment(admin, recordBody(s.id, { id, amount: '25' }));
+    assert.equal(again.status, 201, 'the first press was saved: its payment, not a refusal');
+    assert.deepEqual(await bodyOf(again), { payment: first });
+    const STATUS = { error: 'Approve this school or club first: only an approved or suspended account has fees to pay.', field: 'account_id' };
+    // a new id, no id, an id that is not a UUID, a payment the club sent, a payment of another club: refused, nothing stored
+    for (const over of [{ id: randomUUID() }, {}, { id: 'not-a-uuid' }, { id: theirs.id }, { id: elsewhere.id }]) {
+      const res = await recordPayment(admin, recordBody(s.id, over));
+      assert.equal(res.status, 400, JSON.stringify(over));
+      assert.deepEqual(await bodyOf(res), STATUS);
+    }
+    assert.deepEqual((await demo().payments.list()).map((p) => p.id).sort(), [id, theirs.id, elsewhere.id].sort());
+  });
+
   test('pressed again while the saved payment cannot be read: 500 (the window says to press again), then the payment, once', async () => {
     const admin = await adminCookie();
     const s = await approvedSchool(admin);

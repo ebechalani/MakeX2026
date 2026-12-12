@@ -5,6 +5,7 @@ import type { NextRequest } from 'next/server';
 import { todayIn } from '@/lib/registration/logic';
 import { NotSetUpError } from '@/lib/registration/server/errors';
 import { getStore } from '@/lib/registration/server/get-store';
+import type { PaymentRecord } from '@/lib/registration/server/store';
 import { assertSameOrigin, fail, HttpError, json, readJson, valid } from '@/lib/registration/server/http';
 import { requireAdmin } from '@/lib/registration/server/session';
 import type { Payment } from '@/lib/registration/types';
@@ -16,9 +17,10 @@ import { UUID_RE, validatePaymentFields } from '@/lib/registration/validate';
 // the organiser's totals and the simulator fee. Only for an approved or suspended account, the ones that owe the fee.
 // `id` is made by the record window, once each time it opens: when the answer is lost (a dropped connection) and the
 // organiser presses the button again, the same id comes back and the payment already saved is answered, never a second
-// one, with the values of the first press (the window says when they differ from what it sent). An id that is not a UUID
-// is ignored (a new one is made); the id of any other payment answers 409 and changes nothing. Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not run answers 503
-// with the file to run; the rest of the portal works as before.
+// one, with the values of the first press (the window says when they differ from what it sent), also when the account's
+// status changed in between. An id that is not a UUID is ignored (a new one is made); the id of any other payment answers
+// 409 and changes nothing. Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not
+// run answers 503 with the file to run; the rest of the portal works as before.
 
 const S = {
   account: 'Choose the school or club.',
@@ -28,6 +30,13 @@ const S = {
 } as const;
 
 const isNotSetUp = (e: unknown) => e instanceof NotSetUpError || (e instanceof Error && e.name === 'NotSetUpError');
+
+/** The payment as the pages read it, field by field (D17): never the receipt path. */
+const asPayment = (saved: PaymentRecord): Payment => ({
+  id: saved.id, account_id: saved.account_id, method: saved.method, amount_cents: saved.amount_cents, paid_on: saved.paid_on,
+  reference: saved.reference, receipt_type: saved.receipt_type, status: saved.status, review_note: saved.review_note,
+  reviewed_at: saved.reviewed_at, created_at: saved.created_at,
+});
 
 export async function POST(req: NextRequest) {
   try {
@@ -43,9 +52,16 @@ export async function POST(req: NextRequest) {
       { method: body.method, amount: body.amount, paid_on: body.paid_on, reference: body.reference },
       { today: todayIn(now) },
     ));
-    // field account_id: the window reloads, so the page behind shows the account's new status
-    if (account.status !== 'approved' && account.status !== 'suspended') throw new HttpError(400, S.status, { field: 'account_id' });
-    const id = typeof body.id === 'string' && UUID_RE.test(body.id) ? body.id : randomUUID();
+    const sentId = typeof body.id === 'string' && UUID_RE.test(body.id) ? body.id : null;
+    const id = sentId ?? randomUUID();
+    if (account.status !== 'approved' && account.status !== 'suspended') {
+      // The first press was saved, its answer was lost, and the account's status changed before this press: the payment of
+      // the first press is answered as saved. Else field account_id: the window reloads, so the page behind shows the
+      // account's new status.
+      const saved = sentId === null ? null : await store.payments.byId(sentId);
+      if (saved && saved.account_id === account.id && saved.receipt_path === null) return json({ payment: asPayment(saved) }, 201);
+      throw new HttpError(400, S.status, { field: 'account_id' });
+    }
     let payment: Payment;
     try {
       payment = await store.payments.record(
@@ -60,11 +76,7 @@ export async function POST(req: NextRequest) {
       const saved = await store.payments.byId(id).catch(() => undefined);
       if (saved === undefined) throw new Error('payment record: the payment could not be read after the insert failed');
       if (saved === null || saved.account_id !== account.id || saved.receipt_path !== null) throw e;
-      payment = {
-        id: saved.id, account_id: saved.account_id, method: saved.method, amount_cents: saved.amount_cents, paid_on: saved.paid_on,
-        reference: saved.reference, receipt_type: saved.receipt_type, status: saved.status, review_note: saved.review_note,
-        reviewed_at: saved.reviewed_at, created_at: saved.created_at,
-      };
+      payment = asPayment(saved);
     }
     return json({ payment }, 201);
   } catch (e) {

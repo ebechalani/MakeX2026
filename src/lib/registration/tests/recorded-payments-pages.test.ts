@@ -8,11 +8,16 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement as h } from 'react';
 import AccountsTab, { simFeeLine } from '@/app/registration/admin/AccountsTab';
+import { AdminNoticeBox } from '@/app/registration/admin/page';
 import AdminPaymentsTab, { RECORDED_BY_YOU } from '@/app/registration/admin/PaymentsTab';
-import RecordPaymentModal, { feeLeftCents, keptText, newPaymentId, waitingText } from '@/app/registration/admin/RecordPaymentModal';
+import RecordPaymentModal, {
+  ANSWER_WAIT_MS, feeLeftCents, keptText, newPaymentId, recordAnswer, reloadWithin, waitingText,
+} from '@/app/registration/admin/RecordPaymentModal';
 import ReviewModal, { lookalikeLines, paymentMessage } from '@/app/registration/admin/ReviewModal';
 import OverviewTab, { unansweredRejections } from '@/app/registration/dashboard/OverviewTab';
 import SchoolPaymentsTab, { RECORDED_BY_ORGANISER } from '@/app/registration/dashboard/PaymentsTab';
+import { Modal } from '@/app/registration/Modal';
+import { api } from '@/app/registration/request';
 import { WA, formatDateTime } from '@/lib/registration/format';
 import { computeStatement, paymentLookalikes, simFeeCovered } from '@/lib/registration/logic';
 import type { Payment } from '@/lib/registration/types';
@@ -200,25 +205,107 @@ describe('recorded payments: the "Record a payment" window', () => {
     assert.ok(code.includes(`    const sent = checked.value;
     if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
       || saved.reference !== sent.reference) {
-      notify({ text: keptText(account.org_name, saved, currency) });
-      onClose();
+      notify({ text: keptText(account.org_name, saved, currency), tone: 'warning' });
+      close();
       return;
     }`));
+  });
+
+  test('that notice is amber, not green; a payment recorded is green (third review, finding W3)', () => {
+    const kept = render(h(AdminNoticeBox, { notice: { text: 'Your first press had already recorded…', tone: 'warning' }, onDismiss: noop }));
+    assert.match(kept, /^<div class="rounded-xl px-4 py-3 text-sm border bg-amber-500\/10 border-amber-500\/30 text-amber-200">/);
+    assert.match(kept, /text-amber-200\/80">Dismiss<\/button>/);
+    assert.equal(kept.includes('emerald'), false, kept);
+    const done = render(h(AdminNoticeBox, { notice: { text: 'Payment of USD 20.00 recorded.', phone: account(1).phone, whatsapp: 'Hello' }, onDismiss: noop }));
+    assert.match(done, /^<div class="rounded-xl px-4 py-3 text-sm border bg-emerald-500\/10 border-emerald-500\/30 text-emerald-300">/);
+    assert.match(done, /text-emerald-200\/80">Dismiss<\/button>/);
+    assert.equal(textOf(done), 'Payment of USD 20.00 recorded. Send on WhatsApp Dismiss');
+    assert.match(source('src/app/registration/admin/page.tsx'), /<AdminNoticeBox notice=\{notice\} onDismiss=\{\(\) => setNotice\(null\)\} \/>/);
   });
 
   test('the window keeps one id while it is open and sends it, so that a second press never records twice (route 28)', () => {
     const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
     assert.match(code, /const \[paymentId\] = useState\(newPaymentId\);/);
     assert.match(code, /json: \{ id: paymentId, account_id: account\.id, method, amount, paid_on: paidOn, reference \}/);
-    // a lost answer says that pressing again is safe and reloads the totals behind and above; the notice still says when
-    // this payment paid the fee; a failed reload sends no WhatsApp text with old totals
-    assert.match(code, /const lost = r\.status === 0 \|\| \(r\.status >= 500 && r\.status !== 503\);/);
-    assert.match(code, /setFormError\(lost \? `\$\{r\.error\} Pressing the button again never records the payment twice\.` : r\.error\)/);
-    assert.match(code, /if \(\(r\.status === 400 && r\.field === 'account_id'\) \|\| lost\) void reload\(\);/);
+    // a lost answer (recordAnswer) says that pressing again is safe and reloads the totals behind and above; the notice
+    // still says when this payment paid the fee; a failed reload sends no WhatsApp text with old totals
+    assert.match(code, /setFormError\(lost \? `\$\{answer\.error\} Pressing the button again never records the payment twice\.` : answer\.error\)/);
+    assert.match(code, /if \(lost \|\| answer\.reload\) void reload\(\);/);
     assert.match(code, /const \[feeLeftAtOpen\] = useState\(feeLeft\);/);
     assert.match(code, /const nowPaid = feeLeftAtOpen > 0 && row !== undefined && simFeeCovered\(latest, row\.statement\.verified_cents\);/);
     assert.match(code, /const row = fresh\?\.schools\.find/);
     assert.match(code, /whatsapp: row \? WA\.paymentRecorded\(latest, saved, currency, row\.statement\) : undefined/);
+  });
+
+  test('recordAnswer: what the window does with each answer; an answer cut short is lost, never stuck on Saving (third review, W0)', () => {
+    const p = recordedPayment(1, 1);
+    assert.deepEqual(recordAnswer({ ok: true, status: 201, data: { payment: p } }), { kind: 'saved', payment: p });
+    for (const data of [null, {}]) {
+      assert.deepEqual(recordAnswer({ ok: true, status: 201, data }), { kind: 'lost', error: 'Something went wrong. Please try again.' });
+    }
+    assert.deepEqual(recordAnswer({ ok: false, status: 401, error: 'Log in.' }), { kind: 'logged_out' });
+    for (const status of [0, 500, 502, 504]) assert.deepEqual(recordAnswer({ ok: false, status, error: 'E' }), { kind: 'lost', error: 'E' });
+    // refused: nothing was saved (503: the database is not ready); about the account, the page behind reloads
+    assert.deepEqual(recordAnswer({ ok: false, status: 503, error: 'Not ready.' }), { kind: 'refused', error: 'Not ready.', field: undefined, reload: false });
+    assert.deepEqual(recordAnswer({ ok: false, status: 400, error: 'Approve first.', field: 'account_id' }),
+      { kind: 'refused', error: 'Approve first.', field: 'account_id', reload: true });
+    assert.deepEqual(recordAnswer({ ok: false, status: 400, error: 'Amount.', field: 'amount' }), { kind: 'refused', error: 'Amount.', field: 'amount', reload: false });
+    assert.deepEqual(recordAnswer({ ok: false, status: 409, error: 'This record already exists.' }),
+      { kind: 'refused', error: 'This record already exists.', field: undefined, reload: false });
+  });
+
+  test('the request gives up after a while: no answer, or an answer that stops half-way, ends like a lost connection (W0)', async () => {
+    assert.equal(ANSWER_WAIT_MS, 30_000);
+    const TOO_LONG = { ok: false, status: 0, error: 'The server did not answer in time. Check your connection and try again.' };
+    const aborted = () => new DOMException('The operation was aborted.', 'AbortError');
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = ((_: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(aborted()));
+      })) as typeof fetch;
+      assert.deepEqual(await api('/x', { method: 'POST', json: {}, timeoutMs: 20 }), TOO_LONG, 'no answer');
+      globalThis.fetch = ((_: unknown, init?: RequestInit) => Promise.resolve(new Response(new ReadableStream({
+        start(c) { init?.signal?.addEventListener('abort', () => c.error(aborted())); },
+      }), { status: 201 }))) as typeof fetch;
+      assert.deepEqual(await api('/x', { method: 'POST', json: {}, timeoutMs: 20 }), TOO_LONG, 'a 201 whose body never ends');
+      let signal: AbortSignal | null | undefined;
+      globalThis.fetch = ((_: unknown, init?: RequestInit) => {
+        signal = init?.signal;
+        return Promise.resolve(Response.json({ payment: null }, { status: 201 }));
+      }) as typeof fetch;
+      assert.deepEqual(await api('/x', { method: 'POST', json: {}, timeoutMs: 20 }), { ok: true, status: 201, data: { payment: null } });
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(signal?.aborted, false, 'once the answer is in, the timer is cleared');
+      await api('/x');
+      assert.equal(signal, undefined, 'without timeoutMs, a request is never given up');
+      globalThis.fetch = (() => Promise.reject(new TypeError('Failed to fetch'))) as typeof fetch;
+      assert.deepEqual(await api('/x', { timeoutMs: 20 }), { ok: false, status: 0, error: 'Could not reach the server. Check your connection and try again.' });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test('reloadWithin: the reloaded overview, or null when the reload fails or takes too long (W0)', async () => {
+    assert.equal(await reloadWithin(async () => 'fresh', 50), 'fresh');
+    assert.equal(await reloadWithin(async () => null, 50), null);
+    assert.equal(await reloadWithin(async () => { throw new Error('offline'); }, 50), null);
+    assert.equal(await reloadWithin(() => new Promise<string | null>(() => {}), 20), null);
+  });
+
+  test('the window cannot be closed while it saves, and a window the browser closed never closes another one (W0)', () => {
+    assert.match(render(h(Modal, { title: 'Record', onClose: noop, children: 'body' })), /<button type="button" aria-label="Close" class="/);
+    assert.match(render(h(Modal, { title: 'Record', onClose: noop, busy: true, children: 'body' })),
+      /<button type="button" aria-label="Close" disabled="" class="/);
+    const modal = source('src/app/registration/Modal.tsx');
+    assert.match(modal, /e\.preventDefault\(\); \/\/ the page decides: it unmounts the dialog in onClose\s+if \(!busyRef\.current\) closeRef\.current\(\);/);
+    assert.match(modal, /if \(!closing\.current && !e\.currentTarget\.open\) closeRef\.current\(\);/, 'closed by the browser: the page is told');
+    const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
+    assert.match(code, /<Modal title=\{`Record a payment from \$\{account\.org_name\}`\} onClose=\{onClose\} busy=\{busy\}>/);
+    assert.match(code, /<button type="button" onClick=\{onClose\} disabled=\{busy\} className=\{cls\.btnSecondary\}>Cancel<\/button>/);
+    assert.match(code, /timeoutMs: ANSWER_WAIT_MS,/);
+    assert.match(code, /const fresh = await reloadWithin\(reload, ANSWER_WAIT_MS\);/);
+    assert.equal(code.match(/onClose\(\)/g)?.length, 1, 'onClose is called only through close()');
+    assert.match(code, /const close = \(\) => \{\s+if \(shown\.current\) onClose\(\);\s+\};/);
   });
 });
 
@@ -327,11 +414,44 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     assert.deepEqual(open([rejected, cash(5, 12050, '2026-11-19T09:00:00.000Z')]), [rejected.id]);
   });
 
-  test('a copy of money MakeX Lebanon recorded (same amount and date), rejected, is not asked for again', () => {
+  test('a copy of money MakeX Lebanon recorded before it was sent (its amount, and its method or date), rejected, is not asked for again', () => {
     const copy = payment(6, 1, { status: 'rejected', review_note: 'Already recorded: paid in cash', amount_cents: 2000,
       paid_on: '2026-11-22', created_at: '2026-11-23T10:00:00.000Z', reviewed_at: '2026-11-23T11:00:00.000Z' });
-    assert.deepEqual(open([cash(2, 2000), copy]), []);
-    assert.deepEqual(open([cash(2, 2000), { ...copy, paid_on: '2026-11-21' }]), [copy.id], 'another date');
+    assert.deepEqual(open([cash(2, 2000), copy]), [], 'same amount and date');
+    // both forms start on today, so a copy sent on another day often has another date (third review, finding 2)
+    assert.deepEqual(open([cash(2, 2000), { ...copy, method: 'cash', paid_on: '2026-11-23' }]), [], 'same amount and method');
+    assert.deepEqual(open([cash(2, 2000), { ...copy, paid_on: '2026-11-21' }]), [copy.id], 'another method and another date');
+    assert.deepEqual(open([cash(2, 2500), { ...copy, method: 'cash' }]), [copy.id], 'another amount');
+  });
+
+  test('each payment MakeX Lebanon records answers one receipt only, the oldest receipt first (third review, finding 0)', () => {
+    // two receipts of USD 120.50, both rejected before the club sent anything else: two sums of money
+    const second = payment(7, 1, { status: 'rejected', review_note: 'Wrong amount', created_at: '2026-11-20T10:30:00.000Z',
+      reviewed_at: '2026-11-21T09:05:00.000Z' });
+    assert.deepEqual(open([rejected, second]), [rejected.id, second.id]);
+    assert.deepEqual(open([rejected, second, cash(2, 12050)]), [second.id], 'one payment: the older receipt is answered');
+    assert.deepEqual(open([rejected, second, cash(2, 12050), cash(3, 12050)]), []);
+    assert.deepEqual(open([rejected, second, cash(2, 20000), cash(3, 4100)]), [second.id], 'USD 200 answers one receipt, not two');
+    // a payment of exactly its amount is used before the others, so that a smaller receipt keeps its own
+    const small = payment(8, 1, { status: 'rejected', amount_cents: 2000, created_at: '2026-11-20T11:00:00.000Z',
+      reviewed_at: '2026-11-21T09:30:00.000Z' });
+    assert.deepEqual(open([rejected, small, cash(2, 2000), cash(3, 12050)]), []);
+  });
+
+  test('the same receipt sent twice and rejected twice is one sum of money: one payment answers both (third review, finding 0)', () => {
+    const twice = { ...rejected, id: payment(9, 1).id, created_at: '2026-11-20T10:01:00.000Z', reviewed_at: '2026-11-21T09:01:00.000Z' };
+    assert.deepEqual(open([rejected, twice]), [rejected.id, twice.id]);
+    assert.deepEqual(open([rejected, twice, cash(2, 12050)]), []);
+    assert.deepEqual(open([rejected, { ...twice, reference: 'OMT-77' }, cash(2, 12050)]), [twice.id], 'another reference: another receipt');
+  });
+
+  test('a copy is matched before money paid another way, so that the receipt that is not a copy is still asked for (third review)', () => {
+    // a receipt of USD 20 by OMT, then USD 20 paid in cash and recorded, then a photo of that cash receipt; both rejected
+    const blurred = payment(10, 1, { status: 'rejected', review_note: 'Blurred photo', amount_cents: 2000,
+      created_at: '2026-11-20T10:00:00.000Z', reviewed_at: '2026-11-21T09:00:00.000Z' });
+    const photo = payment(11, 1, { status: 'rejected', review_note: 'Already recorded: paid in cash', method: 'cash', amount_cents: 2000,
+      paid_on: '2026-11-20', reference: '', created_at: '2026-11-20T14:00:00.000Z', reviewed_at: '2026-11-21T09:10:00.000Z' });
+    assert.deepEqual(open([blurred, cash(2, 2000, '2026-11-20T12:00:00.000Z'), photo]), [blurred.id]);
   });
 
   test('a receipt the club sends after it answers it, whatever its amount; two rejections are answered one by one', () => {
@@ -392,16 +512,37 @@ describe('recorded payments: duplicates in the review window (second review, fin
     assert.deepEqual(lookalikeLines(copy, data),
       [`Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(rec.created_at)}.`]);
     assert.deepEqual(lookalikeLines(rec, data), [`Possible duplicate: same amount and date as the payment sent on ${formatDateTime(copy.created_at)} (Not verified yet).`]);
-    assert.deepEqual(paymentLookalikes({ ...copy, paid_on: '2026-11-21' }, data.payments), [], 'another date');
     assert.deepEqual(paymentLookalikes({ ...copy, amount_cents: 2500 }, data.payments), [], 'another amount');
+    // both forms start on today, so a copy often has another date: still flagged, with the same amount (third review, finding 2)
+    const later = { ...copy, paid_on: '2026-11-21' };
+    const data2 = adminOverview([account(1), account(2)], [], [rec, later]);
+    assert.deepEqual(lookalikeLines(later, data2), [`Possible duplicate: same amount as the payment you recorded on ${formatDateTime(rec.created_at)}.`]);
+    assert.deepEqual(lookalikeLines(rec, data2), [`Possible duplicate: same amount as the payment sent on ${formatDateTime(later.created_at)} (Not verified yet).`]);
+    // not for another club, nor for two receipts or two recorded payments on two dates
+    assert.deepEqual(paymentLookalikes({ ...later, account_id: account(2).id }, data2.payments), [], 'another club');
+    assert.deepEqual(paymentLookalikes(later, [later, { ...copy, id: payment(3, 1).id, reference: 'R-0043' }]), [], 'two receipts');
+    const recAgain = recordedPayment(4, 1, { paid_on: '2026-11-25' });
+    assert.deepEqual(paymentLookalikes(rec, [rec, recAgain]), [], 'two recorded payments');
+    assert.deepEqual(paymentLookalikes(rec, [rec, { ...recAgain, paid_on: rec.paid_on }]).map((l) => l.kind), ['same_amount_date'], 'recorded twice');
   });
 
-  test('the note of a recorded payment is never compared as a reference, also across clubs', () => {
+  test('the note of a recorded payment is compared as a reference with the receipts of its own club only (third review, finding 1)', () => {
     const rec = recordedPayment(1, 1, { reference: 'Cash' });
     const other = payment(2, 2, { reference: 'cash', amount_cents: 5000 });
-    assert.deepEqual(paymentLookalikes(other, [rec, other]), []);
+    assert.deepEqual(paymentLookalikes(other, [rec, other]), [], 'another club');
     // two payments that clubs sent with one reference: still flagged
     const twin = payment(3, 1, { reference: 'CASH', amount_cents: 7000 });
     assert.deepEqual(paymentLookalikes(other, [rec, other, twin]).map((l) => [l.kind, l.other.id]), [['same_reference', twin.id]]);
+    // the transfer number you noted, on a receipt of the same club: flagged, whatever the amount and date
+    const noted = recordedPayment(4, 1, { method: 'omt', amount_cents: 12050, reference: 'OMT-7731', paid_on: '2026-11-18',
+      created_at: '2026-11-19T08:00:00.000Z' });
+    const receipt = payment(5, 1, { reference: ' omt-7731 ', amount_cents: 12000, paid_on: '2026-11-19' });
+    const data = adminOverview([account(1), account(2)], [], [noted, receipt]);
+    assert.deepEqual(paymentLookalikes(receipt, data.payments).map((l) => [l.kind, l.other.id]), [['same_reference', noted.id]]);
+    assert.deepEqual(lookalikeLines(receipt, data), [`Same reference as the payment you recorded on ${formatDateTime(noted.created_at)}.`]);
+    assert.deepEqual(lookalikeLines(noted, data),
+      [`Same reference as the payment of ${account(1).org_name} sent on ${formatDateTime(receipt.created_at)} (Not verified yet).`]);
+    // two payments you recorded: never by reference
+    assert.deepEqual(paymentLookalikes(noted, [noted, { ...rec, reference: 'OMT-7731', amount_cents: 999 }]), []);
   });
 });

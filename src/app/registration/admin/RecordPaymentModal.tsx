@@ -5,14 +5,15 @@
 // payments tab, in the organiser's totals, and for the simulator fee (paid once USD 20 or more is verified). Opened from
 // the Accounts tab, on an approved or suspended account. A payment recorded by mistake is removed in the Payments tab.
 // The window makes the payment's id once when it opens, so that pressing the button again after a lost answer gives back
-// the payment already saved (route 28), never a second one.
-import { useState, type FormEvent } from 'react';
+// the payment already saved (route 28), never a second one. So it cannot be closed while it saves (Cancel, × and Escape
+// wait), and it gives up after 30 seconds: no answer by then is a lost answer, and the button can be pressed again.
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { simFeeCentsOf, simFeeCovered } from '@/lib/registration/logic';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, SIM_FEE_CENTS } from '@/lib/registration/types';
 import type { Account, Payment, PaymentMethod } from '@/lib/registration/types';
 import { centsToInput, validatePaymentFields } from '@/lib/registration/validate';
-import { api } from '../request';
+import { api, type ApiResult } from '../request';
 import { Modal } from '../Modal';
 import { Field, Notice, cls, describedBy } from '../ui';
 import type { AdminTabProps } from './page';
@@ -42,6 +43,40 @@ export function waitingText(org: string, waiting: number, pendingCents: number, 
   const money = formatMoney(pendingCents, currency);
   return `${waiting === 1 ? `A receipt of ${money} that ${org} sent is` : `${waiting} receipts (${money} in all) that ${org} sent are`} `
     + 'waiting in the Payments tab. If this is the same money, verify it there instead of recording it here.';
+}
+
+/** How long the window waits for the server, and then for the reloaded overview, before it gives up. */
+export const ANSWER_WAIT_MS = 30_000;
+
+/** What the window does with the answer of route 28. */
+export type RecordAnswer =
+  | { kind: 'saved'; payment: Payment }
+  | { kind: 'logged_out' }
+  | { kind: 'lost'; error: string } // saved or not is unknown: pressing the button again is safe
+  | { kind: 'refused'; error: string; field?: string; reload: boolean };
+
+/**
+ * The answer, sorted: no answer (also after ANSWER_WAIT_MS), a server error or an answer cut short is lost; a refusal
+ * about the account (gone, or its status changed) reloads the page behind. 503: nothing was saved (the database is not
+ * ready).
+ */
+export function recordAnswer(r: ApiResult<{ payment?: Payment } | null>): RecordAnswer {
+  if (r.ok) return r.data?.payment ? { kind: 'saved', payment: r.data.payment } : { kind: 'lost', error: 'Something went wrong. Please try again.' };
+  if (r.status === 401) return { kind: 'logged_out' };
+  if (r.status === 0 || (r.status >= 500 && r.status !== 503)) return { kind: 'lost', error: r.error };
+  return { kind: 'refused', error: r.error, field: r.field, reload: r.status === 400 && r.field === 'account_id' };
+}
+
+/** The reloaded overview, or null when the reload fails or has not answered within `ms`. */
+export function reloadWithin<T>(reload: () => Promise<T | null>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    const done = (v: T | null) => {
+      clearTimeout(timer);
+      resolve(v);
+    };
+    reload().then(done, () => done(null));
+  });
 }
 
 /** The notice when a second press found the payment of the first press saved with other values. */
@@ -79,6 +114,16 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
   const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // False once the window is gone: the browser can close it while it saves (a second Escape that it no longer lets the
+  // page cancel). The answer then goes to the notice under the tabs, and onClose is not called again: it would close
+  // another window opened meanwhile.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   const edited = (f: FieldName) => setErrors((e) => ({ ...e, [f]: undefined }));
 
@@ -94,28 +139,37 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
     }
     setErrors({});
     setBusy(true);
-    const r = await api<{ payment: Payment }>('/api/registration/admin/payments', {
+    const answer = recordAnswer(await api<{ payment?: Payment } | null>('/api/registration/admin/payments', {
       method: 'POST', json: { id: paymentId, account_id: account.id, method, amount, paid_on: paidOn, reference },
-    });
-    if (!r.ok) {
+      timeoutMs: ANSWER_WAIT_MS,
+    }));
+    const close = () => {
+      if (shown.current) onClose();
+    };
+    if (answer.kind === 'logged_out') {
       setBusy(false);
-      if (r.status === 401) {
-        onClose();
-        void reload(); // the page shows the log-in card
-        return;
-      }
-      // The answer was lost, and the payment may be saved: the totals above and the page behind show it. Pressing the
-      // button again sends the same id, so it is never recorded twice.
-      const lost = r.status === 0 || (r.status >= 500 && r.status !== 503);
-      if (isField(r.field)) setErrors({ [r.field]: r.error });
-      else setFormError(lost ? `${r.error} Pressing the button again never records the payment twice.` : r.error);
-      if ((r.status === 400 && r.field === 'account_id') || lost) void reload(); // also when the account is gone or its status changed
+      close();
+      void reload(); // the page shows the log-in card
       return;
     }
-    const saved = r.data.payment;
-    // The club's statement after the payment, from the reloaded overview; when the reload fails, no WhatsApp text (it
-    // would show the totals from before the payment).
-    const fresh = await reload();
+    if (answer.kind !== 'saved') {
+      setBusy(false);
+      // Lost: the payment may be saved, and the totals above and the page behind show it once reloaded. Pressing the button
+      // again sends the same id, so it is never recorded twice.
+      const lost = answer.kind === 'lost';
+      if (lost || answer.reload) void reload(); // also when the account is gone or its status changed
+      if (!shown.current) {
+        notify({ tone: 'warning', text: lost
+          ? `The payment from ${account.org_name} may not be recorded: ${answer.error} Look in the Payments tab before you record it again.`
+          : `The payment from ${account.org_name} was not recorded: ${answer.error}` });
+      } else if (!lost && isField(answer.field)) setErrors({ [answer.field]: answer.error });
+      else setFormError(lost ? `${answer.error} Pressing the button again never records the payment twice.` : answer.error);
+      return;
+    }
+    const saved = answer.payment;
+    // The club's statement after the payment, from the reloaded overview; when the reload fails or takes more than 30
+    // seconds, no WhatsApp text (it would show the totals from before the payment).
+    const fresh = await reloadWithin(reload, ANSWER_WAIT_MS);
     const row = fresh?.schools.find((x) => x.account.id === account.id);
     const latest = row?.account ?? account;
     // The first press was saved, its answer was lost, and a field was changed before this press: the payment keeps the
@@ -124,8 +178,8 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
     const sent = checked.value;
     if (saved.amount_cents !== sent.amount_cents || saved.method !== sent.method || saved.paid_on !== sent.paid_on
       || saved.reference !== sent.reference) {
-      notify({ text: keptText(account.org_name, saved, currency) });
-      onClose();
+      notify({ text: keptText(account.org_name, saved, currency), tone: 'warning' });
+      close();
       return;
     }
     const nowPaid = feeLeftAtOpen > 0 && row !== undefined && simFeeCovered(latest, row.statement.verified_cents);
@@ -135,7 +189,7 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       phone: latest.phone,
       whatsapp: row ? WA.paymentRecorded(latest, saved, currency, row.statement) : undefined,
     });
-    onClose();
+    close();
   }
 
   const feeText = simFeeCentsOf(account) === 0
@@ -146,7 +200,7 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       : 'Their simulator fee is already paid.';
 
   return (
-    <Modal title={`Record a payment from ${account.org_name}`} onClose={onClose}>
+    <Modal title={`Record a payment from ${account.org_name}`} onClose={onClose} busy={busy}>
       <form noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
         <p className="text-sm text-white/70">
           {`For money that ${account.org_name} paid you outside the portal: cash in hand, or a transfer whose receipt they did not `
@@ -194,7 +248,7 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
         </fieldset>
         {formError && <Notice tone="error">{formError}</Notice>}
         <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <button type="button" onClick={onClose} className={cls.btnSecondary}>Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={cls.btnSecondary}>Cancel</button>
           <button type="submit" disabled={busy} className={cls.btnPrimary}>{busy ? 'Saving…' : 'Record the payment'}</button>
         </div>
       </form>
