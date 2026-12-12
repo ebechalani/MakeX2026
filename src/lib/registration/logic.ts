@@ -300,12 +300,15 @@ export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name
 export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | 'same_amount'; other: Payment };
 
 /**
- * The reference of a payment as the number of one transfer or receipt: trimmed, in lower case, with Arabic digits as 0-9;
- * '' when it has no digit, for a note such as "cash received at the training" names no transfer.
+ * The reference of a payment as the number of one transfer or receipt, so that the ways of typing one number compare
+ * equal: with 5 digits or more, its digits only ("OMT 012 3456" and "Ref: 0123456"); with fewer, its letters and digits in
+ * lower case ("TRX-4411" and "trx 4411", but not "4411"). Arabic digits are 0-9. '' when it has no digit, for a note such
+ * as "cash received at the training" names no transfer.
  */
 export function paymentNumber(reference: string): string {
-  const r = toAsciiDigits(reference ?? '').trim().toLowerCase();
-  return /[0-9]/.test(r) ? r : '';
+  const r = toAsciiDigits(reference ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const digits = r.replace(/[^0-9]/g, '');
+  return digits.length >= 5 ? digits : digits === '' ? '' : r;
 }
 
 /**

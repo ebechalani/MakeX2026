@@ -6,7 +6,7 @@
 // because the school must send the receipt again (UX review 1b), unless nothing is left to pay. With no student yet, the way to add one comes first.
 import { quotedNote } from '@/lib/registration/format';
 import { categoryRoster, paymentNumber, type CategoryRoster, type RosterRow } from '@/lib/registration/logic';
-import type { Payment, SchoolDashboard, Statement } from '@/lib/registration/types';
+import type { Payment, PaymentMethod, SchoolDashboard, Statement } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 
@@ -37,25 +37,37 @@ const TEAMS = 'mt-0.5 text-xs text-white/60 wrap-anywhere';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+/** The kinds of payment whose reference is the number of one transfer. */
+const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
+
 /**
  * The rejected payments whose receipt the school is asked to send again. None when nothing is left to pay and every
  * registration has its price: there is nothing to send. Otherwise a rejection is answered once the school sends a receipt
  * after it, or once MakeX Lebanon recorded that money (paid outside the portal, without a receipt). The same receipt sent
- * again (same amount, date, method and reference) is one sum of money, from the first time it was sent. Each recorded
- * payment answers one receipt only, the oldest receipt first, looked for in this order, so that a payment goes to the
- * receipt it fits best whatever the order in which they were recorded:
+ * again is one sum of money, from the first time it was sent: the same amount and method, and the same number
+ * (paymentNumber) whatever its date, for the form starts on today each time; with no number, the same date and reference.
+ * Each recorded payment answers one receipt only, the oldest receipt first, looked for in this order, so that a payment
+ * goes to the receipt it fits best whatever the order in which they were recorded:
  * 1. a payment whose reference is the receipt's number (paymentNumber): the transfer number noted when it was recorded;
- * 2. a copy: a payment recorded before the receipt was sent, with its amount and its method or date (both forms start on
- *    today, so a copy often has another date);
- * 3. that money paid another way: a payment recorded after the receipt was sent, of exactly its amount;
+ * 2. a copy: a payment recorded before the receipt was last sent, with its amount and its method or date (both forms
+ *    start on today, so a copy often has another date), unless both have a number of the same kind of transfer (bank,
+ *    OMT or Whish) and the numbers differ: two transfers;
+ * 3. that money paid another way: a payment recorded after the receipt was first sent, of exactly its amount;
  * 4. else the oldest payments recorded after it that add up to its amount or more (in whichever order the cash was
  *    recorded and the receipt rejected, and also after "Change decision").
  * A smaller recorded payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
  */
 export function unansweredRejections(payments: Payment[], statement: Statement | null): Payment[] {
   if (statement !== null && statement.balance_cents <= 0 && statement.unpriced_students === 0) return [];
-  const sameReceipt = (a: Payment, b: Payment) => a.amount_cents === b.amount_cents && a.paid_on === b.paid_on
-    && a.method === b.method && a.reference.trim().toLowerCase() === b.reference.trim().toLowerCase();
+  const sameReceipt = (a: Payment, b: Payment) => {
+    if (a.amount_cents !== b.amount_cents || a.method !== b.method) return false;
+    const number = paymentNumber(a.reference);
+    return number !== '' ? number === paymentNumber(b.reference)
+      : a.paid_on === b.paid_on && a.reference.trim().toLowerCase() === b.reference.trim().toLowerCase();
+  };
+  // Two numbers of one kind of transfer are two transfers; a cash or "other" reference is a free note.
+  const twoTransfers = (a: Payment, b: Payment) => a.method === b.method && TRANSFERS.includes(a.method)
+    && paymentNumber(a.reference) !== '' && paymentNumber(b.reference) !== '' && paymentNumber(a.reference) !== paymentNumber(b.reference);
   const waiting = payments.filter((p) => p.status === 'rejected'
     && !payments.some((q) => q.id !== p.id && q.receipt_type !== null && q.created_at > (p.reviewed_at ?? p.created_at)));
   // One group per receipt still asked for, with every rejected copy of it: first and last time it was sent.
@@ -86,7 +98,7 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
   });
   pass((g) => {
     const copy = unused.find((q) => q.created_at < g.last && q.amount_cents === g.receipt.amount_cents
-      && (q.method === g.receipt.method || q.paid_on === g.receipt.paid_on));
+      && (q.method === g.receipt.method || q.paid_on === g.receipt.paid_on) && !twoTransfers(q, g.receipt));
     return copy ? [copy] : null;
   });
   pass((g) => {
