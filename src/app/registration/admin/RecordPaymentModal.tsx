@@ -8,7 +8,8 @@
 // the payment already saved (route 28), never a second one. So it cannot be closed while it saves (Cancel, × and Escape
 // wait), and it gives up after 30 seconds: no answer by then is a lost answer, and the button can be pressed again. An id
 // whose answer is not known yet is kept for its account (the window was closed after a lost answer, or the browser closed
-// it while it saved): a window opened again for that account sends the same id, until the page shows that payment.
+// it while it saved): a window opened again for that account sends the same id, until the page shows that payment; then
+// that window says it was saved after all, and makes a new id for another payment.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { simFeeCentsOf, simFeeCovered } from '@/lib/registration/logic';
@@ -42,12 +43,17 @@ export function newPaymentId(): string {
 /** Per account, the id of the payment last sent whose answer is not known yet (module state: one organiser page). */
 const unanswered = new Map<string, string>();
 
-/** The id a new window sends: the one of this account still without an answer, unless the page already shows that payment. */
-export function paymentIdFor(accountId: string, known: Pick<Payment, 'id'>[]): string {
+/**
+ * The id a new window sends: the one of this account still without an answer, unless the page already shows that payment.
+ * Then the earlier press was saved after all: that payment comes back, for the window to say so, with a new id.
+ */
+export function startPayment<P extends Pick<Payment, 'id'>>(accountId: string, known: P[]): { id: string; savedAfterAll: P | null } {
   const id = unanswered.get(accountId);
-  if (id !== undefined && !known.some((p) => p.id === id)) return id;
+  if (id === undefined) return { id: newPaymentId(), savedAfterAll: null };
+  const saved = known.find((p) => p.id === id);
+  if (saved === undefined) return { id, savedAfterAll: null };
   unanswered.delete(accountId);
-  return newPaymentId();
+  return { id: newPaymentId(), savedAfterAll: saved };
 }
 
 /** Before the request: this id waits for its answer. */
@@ -100,6 +106,12 @@ export function reloadWithin<T>(reload: () => Promise<T | null>, ms: number): Pr
     };
     reload().then(done, () => done(null));
   });
+}
+
+/** A window opened again after a lost answer, when the page shows that the earlier press was saved after all. */
+export function savedAfterAllText(org: string, saved: Pick<Payment, 'amount_cents' | 'method' | 'paid_on'>, currency: string): string {
+  return `Your last press was saved after all: a payment of ${formatMoney(saved.amount_cents, currency)} for ${org} `
+    + `(${PAYMENT_METHOD_LABELS[saved.method]}, paid on ${formatDate(saved.paid_on)}). Record another payment only if they paid you again.`;
 }
 
 /**
@@ -155,8 +167,9 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
   const waiting = waitingText(account.org_name, data.payments.filter((p) => p.account_id === account.id && p.status === 'pending').length,
     pending, currency);
 
-  // the same id for every press while the window is open, and in a window opened again before its answer came
-  const [paymentId] = useState(() => paymentIdFor(account.id, data.payments));
+  // the same id for every press while the window is open, and in a window opened again before its answer came; a new one
+  // once the page shows that the earlier press was saved after all (said at the top of the window)
+  const [{ id: paymentId, savedAfterAll }] = useState(() => startPayment(account.id, data.payments));
   const [feeLeftAtOpen] = useState(feeLeft); // a lost answer reloads the totals: the notice still says when this paid the fee
   const [method, setMethod] = useState<PaymentMethod>('cash');
   // The rest of the simulator fee when it is not covered yet, counting the receipts that wait to be verified (they may be
@@ -250,6 +263,7 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
                 + 'it, without a receipt, in their Fees & payments tab once you reactivate it.'
               : 'send here. It counts as verified at once, in their Fees & payments tab and in your totals. They see it without a receipt.')}
         </p>
+        {savedAfterAll && <Notice tone="warning" live={false}>{savedAfterAllText(account.org_name, savedAfterAll, currency)}</Notice>}
         {statement && w && (
           <p className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white/80">
             {`Now: total ${w.total} · verified ${money(verified)}${pending > 0 ? ` · not verified yet ${money(pending)}` : ''} · `

@@ -11,7 +11,7 @@ import AccountsTab, { simFeeLine } from '@/app/registration/admin/AccountsTab';
 import { AdminNoticeBox } from '@/app/registration/admin/page';
 import AdminPaymentsTab, { RECORDED_BY_YOU } from '@/app/registration/admin/PaymentsTab';
 import RecordPaymentModal, {
-  ANSWER_WAIT_MS, feeLeftCents, forgetUnanswered, keptText, newPaymentId, paymentIdFor, recordAnswer, reloadWithin, rememberUnanswered,
+  ANSWER_WAIT_MS, feeLeftCents, forgetUnanswered, keptText, newPaymentId, recordAnswer, reloadWithin, rememberUnanswered, savedAfterAllText, startPayment,
   savedNotice, waitingText,
 } from '@/app/registration/admin/RecordPaymentModal';
 import ReviewModal, { lookalikeLines, paymentMessage } from '@/app/registration/admin/ReviewModal';
@@ -254,7 +254,7 @@ describe('recorded payments: the "Record a payment" window', () => {
 
   test('the window keeps one id while it is open and sends it, so that a second press never records twice (route 28)', () => {
     const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
-    assert.match(code, /const \[paymentId\] = useState\(\(\) => paymentIdFor\(account\.id, data\.payments\)\);/);
+    assert.match(code, /const \[\{ id: paymentId, savedAfterAll \}\] = useState\(\(\) => startPayment\(account\.id, data\.payments\)\);/);
     assert.match(code, /json: \{ id: paymentId, account_id: account\.id, method, amount, paid_on: paidOn, reference \}/);
     // a lost answer (recordAnswer) says that pressing again is safe and reloads the totals behind and above; the notice
     // still says when this payment paid the fee (savedNotice); a failed reload sends no WhatsApp text with old totals
@@ -266,26 +266,38 @@ describe('recorded payments: the "Record a payment" window', () => {
 
   test('a window opened again for a club whose payment has no answer yet sends the same id (fourth review, W4-1)', () => {
     const a = account(1).id, b = account(2).id;
-    const first = paymentIdFor(a, []);
-    assert.notEqual(paymentIdFor(a, []), first, 'nothing waits: a new id each time');
+    const idFor = (accountId: string, known: Payment[] = []) => startPayment(accountId, known).id;
+    const first = idFor(a);
+    assert.notEqual(idFor(a), first, 'nothing waits: a new id each time');
+    assert.equal(startPayment(a, []).savedAfterAll, null);
     rememberUnanswered(a, first); // pressed, then the answer was lost, or the browser closed the window while it saved
     try {
-      assert.equal(paymentIdFor(a, []), first, 'opened again: the same id, so route 28 answers the payment that may be saved');
-      assert.notEqual(paymentIdFor(b, []), first, 'another club: its own id');
+      assert.deepEqual(startPayment(a, []), { id: first, savedAfterAll: null },
+        'opened again: the same id, so route 28 answers the payment that may be saved');
+      assert.notEqual(idFor(b), first, 'another club: its own id');
       forgetUnanswered(a, 'another id');
-      assert.equal(paymentIdFor(a, []), first, 'only its own answer forgets it');
-      // the page shows that payment (it was saved): a new window makes a new id, for a new payment
-      assert.notEqual(paymentIdFor(a, [{ id: first }]), first);
-      assert.notEqual(paymentIdFor(a, []), first, 'and the old one is dropped');
+      assert.equal(idFor(a), first, 'only its own answer forgets it');
+      // the page shows that payment: it was saved after all; the window says so and makes a new id, for another payment
+      const saved = { ...recordedPayment(1, 1), id: first };
+      const opened = startPayment(a, [recordedPayment(2, 2), saved]);
+      assert.notEqual(opened.id, first);
+      assert.equal(opened.savedAfterAll, saved);
+      assert.deepEqual(startPayment(a, [saved]).savedAfterAll, null, 'said once: the old id is dropped');
+      assert.notEqual(idFor(a, [saved]), first);
       rememberUnanswered(a, first);
       forgetUnanswered(a, first); // the answer came: saved, or refused with nothing saved
-      assert.notEqual(paymentIdFor(a, []), first);
+      assert.notEqual(idFor(a), first);
+      assert.equal(startPayment(a, [saved]).savedAfterAll, null, 'an answered press is never said to be saved after all');
     } finally {
       forgetUnanswered(a, first);
     }
     const code = source('src/app/registration/admin/RecordPaymentModal.tsx');
     assert.match(code, /rememberUnanswered\(account\.id, paymentId\);\s+const answer = recordAnswer\(await api/);
     assert.match(code, /if \(answer\.kind !== 'lost'\) forgetUnanswered\(account\.id, paymentId\);/);
+    assert.match(code, /\{savedAfterAll && <Notice tone="warning" live=\{false\}>\{savedAfterAllText\(account\.org_name, savedAfterAll, currency\)\}<\/Notice>\}/);
+    assert.equal(savedAfterAllText('Cedar Robotics Club', { amount_cents: 2000, method: 'cash', paid_on: '2026-12-12' }, 'USD'),
+      'Your last press was saved after all: a payment of USD 20.00 for Cedar Robotics Club (Cash, paid on 12 December 2026). '
+      + 'Record another payment only if they paid you again.');
   });
 
   test('recordAnswer: what the window does with each answer; an answer cut short is lost, never stuck on Saving (third review, W0)', () => {
