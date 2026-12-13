@@ -12,6 +12,7 @@ import { api } from '../request';
 import { Badge, Field, Notice, ReceiptLink, WhatsAppButton, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 import type { AdminNotice, AdminTabProps } from './page';
+import { forgetUnanswered } from './RecordPaymentModal';
 import ReviewModal, { lookalikeLines, paymentMessage, receiptHref } from './ReviewModal';
 
 // 7rem on a phone: Sent on, the school and the Review column then fit a 360 px screen (fixC walk).
@@ -119,6 +120,7 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
       if (r.status === 400 || r.status === 404) void reload();
       return;
     }
+    forgetUnanswered(p.account_id, p.id); // a new window for that club does not say it is saved
     notify({ text: `The payment of ${amount} that you recorded for ${org} is removed.` });
     void reload();
   }

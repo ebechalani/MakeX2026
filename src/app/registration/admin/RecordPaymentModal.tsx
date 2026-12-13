@@ -11,7 +11,9 @@
 // until a window on screen has said it: an id whose answer is not known (lost; or a log-out or refusal after a lost
 // answer, which says nothing of it) is sent again by that window, so route 28 answers the payment saved with it, or saves
 // it then; a payment known saved (the browser closed the window before it could say so), or one the page now shows, is
-// said at the top of that window, which makes a new id for another payment.
+// said at the top of that window, which makes a new id for another payment. The late answer of a window the browser closed
+// never replaces a later press, and says nothing under the tabs once a window on screen has said what became of that id;
+// a payment removed in the Payments tab is forgotten.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { WA, formatDate, formatMoney, statementWords } from '@/lib/registration/format';
 import { simFeeCentsOf, simFeeCovered } from '@/lib/registration/logic';
@@ -67,14 +69,25 @@ export function rememberUnanswered(accountId: string, id: string): void {
   kept.set(accountId, { id, saved: null });
 }
 
-/** The answer says that this payment is saved: a window opened before this one could say it starts with it. */
+/**
+ * The answer says that this payment is saved: the next window of the account says it. Only while that press is still the
+ * one kept: a late answer never replaces a later press, nor brings back what a window on screen has said.
+ */
 export function rememberSaved(accountId: string, payment: Payment): void {
-  kept.set(accountId, { id: payment.id, saved: payment });
+  if (stillKept(accountId, payment.id)) kept.set(accountId, { id: payment.id, saved: payment });
 }
 
-/** A window on screen said what became of this id (settlesId): a new window makes a new id and says nothing. */
+/**
+ * A window on screen said what became of this id (settlesId), or the payment was removed (Payments tab): a new window
+ * makes a new id and says nothing.
+ */
 export function forgetUnanswered(accountId: string, id: string): void {
-  if (kept.get(accountId)?.id === id) kept.delete(accountId);
+  if (stillKept(accountId, id)) kept.delete(accountId);
+}
+
+/** This id is still kept for the account: no window on screen has said what became of it since, nor was it removed. */
+export function stillKept(accountId: string, id: string): boolean {
+  return kept.get(accountId)?.id === id;
 }
 
 /** The receipts the account sent that wait to be verified, in a sentence (null when none waits). */
@@ -237,7 +250,7 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       method: 'POST', json: { id: paymentId, account_id: account.id, method, amount, paid_on: paidOn, reference },
       timeoutMs: ANSWER_WAIT_MS,
     }));
-    if (answer.kind === 'saved') rememberSaved(account.id, answer.payment); // a window opened meanwhile says it
+    if (answer.kind === 'saved') rememberSaved(account.id, answer.payment); // the next window says it
     const close = () => {
       if (shown.current) onClose();
     };
@@ -253,12 +266,17 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       // again sends the same id, so it is never recorded twice.
       const lost = answer.kind === 'lost';
       if (lost) lostBefore.current = true;
+      // A window the browser closed says its answer under the tabs, unless a window on screen has said what became of this
+      // id since: that window's notice stays.
+      const told = shown.current || stillKept(account.id, paymentId);
       if (settlesId(answer, shown.current)) forgetUnanswered(account.id, paymentId);
       if (lost || answer.reload) void reload(); // also when the account is gone or its status changed
       if (!shown.current) {
-        notify({ tone: 'warning', text: lost || lostBefore.current
-          ? `The payment from ${account.org_name} may not be recorded: ${answer.error} Look in the Payments tab before you record it again.`
-          : `The payment from ${account.org_name} was not recorded: ${answer.error}` });
+        if (told) {
+          notify({ tone: 'warning', text: lost || lostBefore.current
+            ? `The payment from ${account.org_name} may not be recorded: ${answer.error} Look in the Payments tab before you record it again.`
+            : `The payment from ${account.org_name} was not recorded: ${answer.error}` });
+        }
       } else if (!lost && isField(answer.field)) setErrors({ [answer.field]: answer.error });
       else setFormError(lost ? `${answer.error} Pressing the button again never records the payment twice.` : answer.error);
       return;
@@ -267,8 +285,10 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
     // may have been saved with other values (savedNotice says so).
     const fresh = await reloadWithin(reload, ANSWER_WAIT_MS);
     const row = fresh?.schools.find((x) => x.account.id === account.id);
-    notify(savedNotice({ org: account.org_name, saved: answer.payment, sent: checked.value, latest: row?.account ?? account,
-      statement: row?.statement ?? null, feeLeftAtOpen, currency }));
+    if (shown.current || stillKept(account.id, paymentId)) { // else a window on screen said it, and its notice stays
+      notify(savedNotice({ org: account.org_name, saved: answer.payment, sent: checked.value, latest: row?.account ?? account,
+        statement: row?.statement ?? null, feeLeftAtOpen, currency }));
+    }
     if (settlesId(answer, shown.current)) forgetUnanswered(account.id, paymentId); // said here, whatever the reload did
     close();
   }

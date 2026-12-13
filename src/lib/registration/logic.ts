@@ -307,40 +307,70 @@ export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | '
 const withoutDatesAndAmounts = (reference: string) =>
   toAsciiDigits(reference ?? '').replace(/[0-9]+(?:[/.,\u066B\u066C][0-9]+)+/g, ' ');
 
+/** A year standing alone in a note ("MakeX 2026"): never part of a transfer number. */
+const YEAR = /^(19|20)[0-9]{2}$/;
+
 /**
- * The reference of a payment as the number of one transfer or receipt, so that the ways of typing one number compare
- * equal: with 5 digits or more, its digits only ("OMT 012 3456" and "Ref: 0123456"); with fewer, its letters and digits in
- * lower case ("TRX-4411" and "trx 4411", but not "4411"). Its dates and amounts do not count (withoutDatesAndAmounts).
- * '' when no digit is left, for a note such as "cash received at the training" or "paid on 18/11" names no transfer.
+ * The numbers of 5 digits or more that a reference holds, without its dates and amounts (withoutDatesAndAmounts). A number
+ * may be typed in groups of 2 to 4 digits joined by one space or dash ("OMT 012 3456", "123-456-7890"); a longer group, a
+ * single digit and a year stand alone, so that "OMT 0123456 2 students" holds 0123456 and "MakeX 2026, team 3" or
+ * "2026-12-13" holds none.
  */
-export function paymentNumber(reference: string): string {
-  const r = withoutDatesAndAmounts(reference).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const digits = r.replace(/[^0-9]/g, '');
-  return digits.length >= 5 ? digits : digits === '' ? '' : r;
+export function referenceNumbers(reference: string): string[] {
+  const text = withoutDatesAndAmounts(reference);
+  const numbers: string[] = [];
+  let run = '', last = '', end = -1;
+  for (const m of text.matchAll(/[0-9]+/g)) {
+    const group = m[0], start = m.index ?? 0;
+    const joined = end >= 0 && /^[ \-\u2013\u00a0]$/.test(text.slice(end, start)) && last.length <= 4
+      && group.length >= 2 && group.length <= 4 && !YEAR.test(last) && !YEAR.test(group);
+    if (!joined) {
+      if (run.length >= 5) numbers.push(run);
+      run = '';
+    }
+    run += group;
+    last = group;
+    end = start + group.length;
+  }
+  if (run.length >= 5) numbers.push(run);
+  return numbers;
 }
 
-/** The digits of a reference, without its dates and amounts. */
-const referenceDigits = (reference: string) => withoutDatesAndAmounts(reference).replace(/[^0-9]/g, '');
+/**
+ * The reference of a payment as the number of one transfer or receipt, so that the ways of typing one number compare
+ * equal: its numbers of 5 digits or more (referenceNumbers: "OMT 012 3456" and "Ref: 0123456, USD 120" are 0123456);
+ * with none, its letters and digits in lower case ("TRX-4411" and "trx 4411", but not "4411"). Its dates and amounts do
+ * not count. '' when no digit is left, for a note such as "cash received at the training" or "paid on 18/11" names no
+ * transfer.
+ */
+export function paymentNumber(reference: string): string {
+  const numbers = referenceNumbers(reference);
+  if (numbers.length > 0) return numbers.join('');
+  const r = withoutDatesAndAmounts(reference).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return /[0-9]/.test(r) ? r : '';
+}
+
+/** One of the numbers of x is one of y, or holds it, or is held by it. */
+const holdsOne = (x: string[], y: string[]) => x.some((m) => y.some((n) => m.includes(n) || n.includes(m)));
 
 /**
- * Two references name the same transfer or receipt: the same number (paymentNumber), or numbers of 5 digits or more of
- * which one holds the other, for a number written inside a longer note ("OMT 012 3456 received at the office, USD 120"
- * and "Ref: 0123456").
+ * Two references name the same transfer or receipt: the same number (paymentNumber), or a number of 5 digits or more of
+ * one that is, holds or is held by a number of the other ("OMT 0123456, receipt 7654321" and "Ref: 7654321").
  */
 export function sameTransferNumber(a: string, b: string): boolean {
   const number = paymentNumber(a);
   if (number !== '' && number === paymentNumber(b)) return true;
-  const x = referenceDigits(a), y = referenceDigits(b);
-  return x.length >= 5 && y.length >= 5 && (x.includes(y) || y.includes(x));
+  return holdsOne(referenceNumbers(a), referenceNumbers(b));
 }
 
 /**
- * Two references that name two different transfers: both hold 5 digits or more, and neither holds the other's. A shorter
- * number, a date or an amount ("18/11/2026", "USD 120.50"), or a note with no digit tells nothing.
+ * Two references that name two different transfers: both hold a number of 5 digits or more (referenceNumbers), and none
+ * of the one is, holds or is held by a number of the other. A shorter number, a year, a date or an amount ("18/11/2026",
+ * "USD 120.50"), or a note with no digit tells nothing.
  */
 export function otherTransferNumber(a: string, b: string): boolean {
-  const x = referenceDigits(a), y = referenceDigits(b);
-  return x.length >= 5 && y.length >= 5 && !x.includes(y) && !y.includes(x);
+  const x = referenceNumbers(a), y = referenceNumbers(b);
+  return x.length > 0 && y.length > 0 && !holdsOne(x, y);
 }
 
 /**

@@ -73,7 +73,10 @@ export default function PaymentsTab({ data, reload, notify }: {
   const { currency } = data.settings;
   const [method, setMethod] = useState('');
   const [amount, setAmount] = useState('');
-  const [paidOn, setPaidOn] = useState(today);
+  // The date paid follows today (reloaded when the page is shown again) until the school changes it, so that a receipt sent
+  // from a tab left open since another day starts on the day it is sent, as the copies of a receipt are told apart by it.
+  const [paidOnChoice, setPaidOn] = useState<string | null>(null);
+  const paidOn = paidOnChoice ?? today;
   const [reference, setReference] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [fileKey, setFileKey] = useState(0); // a new key empties the file input
@@ -151,7 +154,7 @@ export default function PaymentsTab({ data, reload, notify }: {
       notify(S.sent);
       setMethod('');
       setAmount('');
-      setPaidOn(today);
+      setPaidOn(null);
       setReference('');
       setFile(null);
       setFileKey((k) => k + 1);

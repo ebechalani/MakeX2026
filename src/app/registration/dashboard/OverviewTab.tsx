@@ -55,7 +55,7 @@ const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
  * in which they were recorded:
  * 1. a payment whose note holds the receipt's number (sameTransferNumber): the transfer number noted when it was recorded;
  * 2. a copy: a payment recorded before the receipt was last sent, with its amount and its method or the date of one of
- *    its copies (both forms start on today, so a copy often has another date);
+ *    its copies (both forms start on today, so a copy often has another date), by the same method first;
  * 3. that money paid another way: a payment recorded after the receipt was first sent, of exactly its amount, by the same
  *    method first (a photo rejected, then the money it shows recorded once received);
  * 4. else the oldest payments recorded after it that add up to its amount or more (in whichever order the cash was
@@ -115,11 +115,14 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
     const noted = unused.find((q) => sameTransferNumber(q.reference, g.receipt.reference));
     return noted ? [noted] : null;
   });
-  pass((g) => {
-    const copy = unused.find((q) => q.created_at < g.last && q.amount_cents === g.receipt.amount_cents
-      && (q.method === g.receipt.method || g.copies.some((c) => c.paid_on === q.paid_on)) && !otherTransfer(q, g.receipt));
-    return copy ? [copy] : null;
-  });
+  for (const sameMethod of [true, false]) {
+    pass((g) => {
+      const copy = unused.find((q) => q.created_at < g.last && q.amount_cents === g.receipt.amount_cents
+        && (q.method === g.receipt.method || (!sameMethod && g.copies.some((c) => c.paid_on === q.paid_on)))
+        && !otherTransfer(q, g.receipt));
+      return copy ? [copy] : null;
+    });
+  }
   for (const sameMethod of [true, false]) {
     pass((g) => {
       const exact = unused.find((q) => paidAnotherWay(q, g) && q.amount_cents === g.receipt.amount_cents
