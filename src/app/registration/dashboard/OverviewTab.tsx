@@ -55,14 +55,16 @@ const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
  * the transfer number noted when it was recorded), whatever its amount; or, of exactly its amount, when it is a copy
  * (recorded before the receipt was last sent, by its method or on the date of one of its copies: both forms start on
  * today, so a copy often has another date) or that money paid another way (recorded after the receipt was first sent: a
- * photo rejected, then the money it shows recorded once received). How closely it fits, the closest first: 1 its number;
- * 2 its method and the date of a copy; 3 its method; 4 that date; 5 neither.
+ * photo rejected, then the money it shows recorded once received). How closely it fits, the closest first: 1 its number
+ * (of its amount before another amount: a club may send several transfers from one Whish or OMT number, and each receipt
+ * then holds that number); 2 its method and the date of a copy; 3 its method; 4 that date; 5 neither.
  * Each recorded payment answers one receipt only, and they answer as many receipts as possible; among the ways to do so,
- * the one with the most fits of 1, then of 2, and so on, then the most copies, then the older receipts and the older
- * payments: an assignment problem, solved exactly (cheapestAssignment). So when a payment fits two receipts and only one
- * can be answered, it goes to the one it fits more closely; as closely, to the one that is a copy of it (of its amount,
- * sent after it was recorded, and most often rejected as already recorded), so that the other receipt is still asked for;
- * else to the older one, whatever the order of the list.
+ * the one with the most fits of 1, then the most of those of its amount, then the most fits of 2, and so on, then the
+ * most copies, then the older receipts and the older payments: an assignment problem, solved exactly
+ * (cheapestAssignment). So when a payment fits two receipts and only one can be answered, it goes to the one it fits more
+ * closely; as closely, to the one that is a copy of it (of its amount, sent after it was recorded, and most often
+ * rejected as already recorded), so that the other receipt is still asked for; else to the older one, whatever the order
+ * of the list.
  * Then each receipt still open takes the oldest payments left, recorded after it, that add up to its amount or more (in
  * whichever order the cash was recorded and the receipt rejected, and also after "Change decision").
  * A payment noted with another number of the same kind of transfer (bank, OMT or Whish: otherTransferNumber) is another
@@ -121,15 +123,18 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
     return method && date ? 2 : method ? 3 : date ? 4 : 5;
   };
   // One row per receipt; one column per payment, then one per receipt for "stays open". The cost, compared in this order:
-  // stays open (2 for a payment that does not fit it at all); not fit 1, not 2 or closer, not 3 or closer, not 4 or
+  // stays open (2 for a payment that does not fit it at all); not fit 1; another amount (only a fit of 1 can have one:
+  // between receipts that hold its number, the one of its amount goes first); not 2 or closer, not 3 or closer, not 4 or
   // closer; not a copy of it (as closely, a copy, of its amount, sent after the payment was recorded and most often
   // rejected as already recorded, goes before money paid another way, so that the other receipt is still asked for); the
   // receipt's age, then the payment's (0 = the oldest).
+  const otherAmount = (g: Group, q: Payment) => q.amount_cents !== g.receipt.amount_cents;
   const fits = groups.map((g) => recorded.map((q) => fit(g, q)));
-  const staysOpen = [1, 0, 0, 0, 0, 0, 0, 0];
+  const staysOpen = [1, 0, 0, 0, 0, 0, 0, 0, 0];
   const cost = fits.map((row, i) => [
-    ...row.map((f, j) => (f === 0 ? [2, 0, 0, 0, 0, 0, 0, 0]
-      : [0, f > 1 ? 1 : 0, f > 2 ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0, copyOf(groups[i], recorded[j]) ? 0 : 1, i, j])),
+    ...row.map((f, j) => (f === 0 ? [2, 0, 0, 0, 0, 0, 0, 0, 0]
+      : [0, f > 1 ? 1 : 0, otherAmount(groups[i], recorded[j]) ? 1 : 0, f > 2 ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0,
+        copyOf(groups[i], recorded[j]) ? 0 : 1, i, j])),
     ...groups.map(() => staysOpen),
   ]);
   const matched = new Set<Payment>();
