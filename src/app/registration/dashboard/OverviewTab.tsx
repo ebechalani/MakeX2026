@@ -60,9 +60,9 @@ const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
  * Each recorded payment answers one receipt only, and they answer as many receipts as possible; among the ways to do so,
  * the one with the most fits of 1, then of 2, and so on, then the most copies, then the older receipts and the older
  * payments: an assignment problem, solved exactly (cheapestAssignment). So when a payment fits two receipts and only one
- * can be answered, it goes to the one it fits more closely; as closely, to the one that is a copy of it (sent after it
- * was recorded, and most often rejected as already recorded), so that the other receipt is still asked for; else to the
- * older one, whatever the order of the list.
+ * can be answered, it goes to the one it fits more closely; as closely, to the one that is a copy of it (of its amount,
+ * sent after it was recorded, and most often rejected as already recorded), so that the other receipt is still asked for;
+ * else to the older one, whatever the order of the list.
  * Then each receipt still open takes the oldest payments left, recorded after it, that add up to its amount or more (in
  * whichever order the cash was recorded and the receipt rejected, and also after "Change decision").
  * A payment noted with another number of the same kind of transfer (bank, OMT or Whish: otherTransferNumber) is another
@@ -106,10 +106,10 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
   // Recorded after the receipt was first sent, and not another transfer paid before that day.
   const paidAnotherWay = (q: Payment, g: Group) => q.created_at > g.first
     && !(otherTransfer(q, g.receipt) && q.paid_on < sentDay(g.first));
-  // A copy of the payment: recorded before the receipt was last sent, by its method or on the date of a copy, and not
-  // another transfer.
-  const copyOf = (g: Group, q: Payment) => q.created_at < g.last && !otherTransfer(q, g.receipt)
-    && (q.method === g.receipt.method || g.copies.some((c) => c.paid_on === q.paid_on));
+  // A copy of the payment: of its amount, recorded before the receipt was last sent, by its method or on the date of a
+  // copy, and not another transfer.
+  const copyOf = (g: Group, q: Payment) => q.amount_cents === g.receipt.amount_cents && q.created_at < g.last
+    && !otherTransfer(q, g.receipt) && (q.method === g.receipt.method || g.copies.some((c) => c.paid_on === q.paid_on));
   // How closely a payment fits a receipt: 1 its number; else, of its amount, a copy or that money paid another way: 2 by
   // its method and on the date of a copy, 3 by its method, 4 on that date, 5 neither; 0 not at all.
   const fit = (g: Group, q: Payment): number => {
@@ -122,9 +122,9 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
   };
   // One row per receipt; one column per payment, then one per receipt for "stays open". The cost, compared in this order:
   // stays open (2 for a payment that does not fit it at all); not fit 1, not 2 or closer, not 3 or closer, not 4 or
-  // closer; not a copy of it (as closely, a copy, sent after the payment was recorded and most often rejected as already
-  // recorded, goes before money paid another way, so that the other receipt is still asked for); the receipt's age, then
-  // the payment's (0 = the oldest).
+  // closer; not a copy of it (as closely, a copy, of its amount, sent after the payment was recorded and most often
+  // rejected as already recorded, goes before money paid another way, so that the other receipt is still asked for); the
+  // receipt's age, then the payment's (0 = the oldest).
   const fits = groups.map((g) => recorded.map((q) => fit(g, q)));
   const staysOpen = [1, 0, 0, 0, 0, 0, 0, 0];
   const cost = fits.map((row, i) => [

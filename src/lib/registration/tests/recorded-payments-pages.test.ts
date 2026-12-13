@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createElement as h } from 'react';
 import AccountsTab, { simFeeLine } from '@/app/registration/admin/AccountsTab';
 import { AdminNoticeBox } from '@/app/registration/admin/page';
-import AdminPaymentsTab, { RECORDED_BY_YOU } from '@/app/registration/admin/PaymentsTab';
+import AdminPaymentsTab, { RECORDED_BY_YOU, shownSchool } from '@/app/registration/admin/PaymentsTab';
 import RecordPaymentModal, {
   ANSWER_WAIT_MS, changeLost, feeLeftCents, forgetUnanswered, keptText, lastPress, lastSavedText, newPaymentId, paymentRemoved, recordAnswer,
   reloadWithin, rememberSaved, rememberUnanswered, settlesId, startPayment, stillKept, savedNotice, waitingText, wasRemoved,
@@ -507,6 +507,21 @@ describe('recorded payments: organiser Payments tab and review window', () => {
     assert.equal((html.match(/aria-label="Review the payment of Test School 1"/g) ?? []).length, 2, 'the sent payment: in the queue and in the table');
   });
 
+  test('the School or club filter goes back to All schools once the club chosen has no payment left (eleventh review, W11-1)', () => {
+    const payers = [account(2)];
+    assert.equal(shownSchool(payers, account(1).id), '', 'its last payment removed: no longer an option');
+    assert.equal(shownSchool(payers, account(2).id), account(2).id);
+    assert.equal(shownSchool(payers, ''), '');
+    assert.equal(shownSchool([], account(1).id), '');
+    // the list and the select use the club shown, and the choice follows it, so that a later payment of that club does not
+    // filter the list again (walk 9: Remove on this page, or on another one and then Refresh)
+    const tab = source('src/app/registration/admin/PaymentsTab.tsx');
+    assert.match(tab, /const school = shownSchool\(payers, schoolId\);\s+if \(school !== schoolId\) setSchoolId\(school\);/);
+    assert.match(tab, /\.filter\(\(p\) => \(school === '' \|\| p\.account_id === school\) && \(status === '' \|\| p\.status === status\)/);
+    assert.match(tab, /<select id="payment_school" value=\{school\} onChange=\{\(e\) => setSchoolId\(e\.target\.value\)\}/);
+    assert.doesNotMatch(tab, /p\.account_id === schoolId|value=\{schoolId\}/, 'not the club once chosen');
+  });
+
   test('next to a VERIFIED payment the club sent: that one keeps its receipt, "Change decision" and its review window', () => {
     const verifiedSent = payment(3, 1, { status: 'verified', reviewed_at: T0 });
     const both = adminOverview([account(1)], [], [rec, verifiedSent]);
@@ -997,6 +1012,31 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     const whish50 = { ...receipt(125, 'whish', '2026-11-06', '2026-11-06T11:00:00.000Z', at22, 'Not received'), amount_cents: 5000 };
     assert.deepEqual(open([cashFirst, whish50, got(126, 'omt', '2026-11-03', '2026-11-04T11:00:00.000Z'),
       got(127, 'cash', '2026-11-07', '2026-11-08T14:00:00.000Z')]), [whish50.id]);
+  });
+
+  test('a copy is of the amount of the payment, recorded before the receipt was LAST sent (eleventh review, R11-1 and R11-2)', () => {
+    const receipt = (n: number, method: Payment['method'], paid_on: string, created_at: string, reviewed_at: string, review_note: string,
+      reference = '') => payment(n, 1, { status: 'rejected', review_note, method, reference, amount_cents: 12050, paid_on, created_at, reviewed_at });
+    const got = (n: number, method: Payment['method'], paid_on: string, created_at: string, reference = '') =>
+      recordedPayment(n, 1, { method, amount_cents: 12050, reference, paid_on, created_at });
+    // R11-1: a Whish receipt of USD 241 (sent the 21st) rejected as already recorded: its money, USD 241 noted with its
+    // number, was recorded on the 22nd. A receipt of USD 120.50 with the same number, sent the 23rd, is rejected as not
+    // received. The payment fits both by the number; it is a copy of neither (not after the first was sent; not of the
+    // amount of the second): it answers the older one, of its amount, and the USD 120.50 is still asked for
+    const at25 = '2026-11-25T09:00:00.000Z';
+    const two = { ...receipt(132, 'whish', '2026-11-21', '2026-11-21T10:00:00.000Z', at25, 'Already recorded: Whish received', 'Whish 70123456'),
+      amount_cents: 24100 };
+    const third = receipt(134, 'whish', '2026-11-23', '2026-11-23T10:00:00.000Z', at25, 'Not received yet', 'Whish 70123456');
+    const whish = { ...got(133, 'whish', '2026-11-21', '2026-11-22T12:00:00.000Z', 'Whish from 70 123 456'), amount_cents: 24100 };
+    assert.deepEqual(open([two, whish, third]), [third.id]);
+    // R11-2: two OMT receipts of the 21st; the money recorded on the 22nd; the second receipt, with a number, sent again on
+    // the 23rd. Both fit by method and date; the second was last sent after the money was recorded: a copy of it, so
+    // the first is still asked for
+    const at24 = '2026-11-24T09:00:00.000Z';
+    const first = receipt(128, 'omt', '2026-11-21', '2026-11-21T09:00:00.000Z', at24, 'OMT not received');
+    const second = receipt(129, 'omt', '2026-11-21', '2026-11-21T10:00:00.000Z', at24, 'Already recorded', 'OMT 0123456');
+    const sentAgain = receipt(131, 'omt', '2026-11-21', '2026-11-23T10:00:00.000Z', at24, 'Already recorded', 'OMT 0123456');
+    assert.deepEqual(open([first, second, got(130, 'omt', '2026-11-21', '2026-11-22T12:00:00.000Z', 'OMT received'), sentAgain]), [first.id]);
   });
 
   test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {

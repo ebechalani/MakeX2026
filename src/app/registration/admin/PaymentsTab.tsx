@@ -7,7 +7,7 @@
 import { useCallback, useState } from 'react';
 import { formatDate, formatDateTime, formatMoney } from '@/lib/registration/format';
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '@/lib/registration/types';
-import type { AdminOverview, Payment, PaymentMethod, PaymentStatus } from '@/lib/registration/types';
+import type { Account, AdminOverview, Payment, PaymentMethod, PaymentStatus } from '@/lib/registration/types';
 import { api } from '../request';
 import { Badge, Field, Notice, ReceiptLink, WhatsAppButton, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
@@ -46,6 +46,11 @@ function When({ iso }: { iso: string }) {
 
 /** The words in place of the receipt of a payment the organiser recorded (paid outside the portal). */
 export const RECORDED_BY_YOU = 'Recorded by you';
+
+/** The club of the School or club filter while it is one of its options, a club with a payment; else '', All schools. */
+export function shownSchool(payers: readonly Account[], schoolId: string): string {
+  return payers.some((a) => a.id === schoolId) ? schoolId : '';
+}
 
 /** The receipt of a payment, or, for one the organiser recorded, the words that say so (it has no receipt). */
 function Receipt({ p, onOpen }: { p: Payment; onOpen: () => void }) {
@@ -90,13 +95,18 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
     [queueOf],
   );
   const queue = queueOf(data);
-  const all = data.payments
-    .filter((p) => (schoolId === '' || p.account_id === schoolId) && (status === '' || p.status === status)
-      && (method === '' || p.method === method))
-    .sort((a, b) => byTime(b, a));
   const payers = data.accounts
     .filter((a) => data.payments.some((p) => p.account_id === a.id))
     .sort((a, b) => a.org_name.localeCompare(b.org_name, 'en', { sensitivity: 'base' }) || (a.id < b.id ? -1 : 1));
+  // The club chosen, while it still has a payment. Once its last one is gone (removed here, or on another device and then
+  // Refresh), it is no longer an option: the filter goes back to All schools, so that the list shows what the select
+  // shows, and a later payment of that club does not filter the list again.
+  const school = shownSchool(payers, schoolId);
+  if (school !== schoolId) setSchoolId(school);
+  const all = data.payments
+    .filter((p) => (school === '' || p.account_id === school) && (status === '' || p.status === status)
+      && (method === '' || p.method === method))
+    .sort((a, b) => byTime(b, a));
 
   const open = (id: string) => setReview({ id, previous: null });
 
@@ -211,7 +221,7 @@ export default function PaymentsTab({ data, reload, notify }: AdminTabProps) {
         {error && <Notice tone="error">{error}</Notice>}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="School or club" htmlFor="payment_school">
-            <select id="payment_school" value={schoolId} onChange={(e) => setSchoolId(e.target.value)} className={cls.select}>
+            <select id="payment_school" value={school} onChange={(e) => setSchoolId(e.target.value)} className={cls.select}>
               <option value="">All schools</option>
               {payers.map((a) => <option key={a.id} value={a.id}>{a.org_name}</option>)}
             </select>
