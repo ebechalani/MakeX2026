@@ -1067,9 +1067,9 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     const shown = textOf(render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop })));
     assert.ok(shown.includes('Your payment receipt was rejected: "Not received yet".'), shown);
     assert.equal(shown.includes('Already recorded'), false, shown);
-    // the number and the amount before a fit of another payment by its date: USD 120.50 noted with the bank account of a
-    // USD 120.50 bank receipt and of a USD 241 one; cash of USD 120.50 recorded later, dated as the first bank receipt. The
-    // noted payment answers the bank receipt of its amount, the cash the OMT receipt: the USD 241 one is asked for
+    // the number and the amount before a closer fit of another payment: USD 120.50 noted with the bank account of a USD
+    // 120.50 bank receipt and of a USD 241 one; cash of USD 120.50 recorded later, dated as the first bank receipt. The noted
+    // payment answers the bank receipt of its amount, the cash the OMT receipt: the USD 241 one is asked for
     const bank = receipt(141, 'bank_transfer', '2026-11-07', '2026-11-07T10:00:00.000Z', 'Not received yet', 'Acct 0012345678');
     const omt = receipt(142, 'omt', '2026-11-09', '2026-11-09T10:00:00.000Z', 'Not received yet', 'OMT 04612856');
     const bank241 = { ...receipt(143, 'bank_transfer', '2026-11-10', '2026-11-10T10:00:00.000Z', 'Not received yet', 'Acct 0012345678'),
@@ -1100,41 +1100,112 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
       { ...got(155, 'omt', '2026-11-05', '2026-11-05T10:00:00.000Z', 'OMT 0123456'), amount_cents: 5000 }]), []);
   });
 
-  test('a fit of 2 before the amount of a fit of 1; a receipt typed with another amount than its money (thirteenth review, L13-1)', () => {
+  test('a receipt typed with another amount than its money: the outcomes accepted, and the advice of the README (thirteenth and fourteenth reviews, L13-1, D14-1)', () => {
     const receipt = (n: number, method: Payment['method'], paid_on: string, review_note: string, reference = '', amount_cents = 12050) =>
       payment(n, 1, { status: 'rejected', review_note, method, reference, amount_cents, paid_on, created_at: `${paid_on}T10:00:00.000Z`,
         reviewed_at: '2026-11-07T09:00:00.000Z' });
     const got = (n: number, paid_on: string, created_at: string, reference: string) =>
       recordedPayment(n, 1, { method: 'whish', amount_cents: 12050, reference, paid_on, created_at });
-    // V2, three students at USD 120.50, reviewed on the 7th. A Whish receipt of the 3rd, not received yet: its money comes
-    // on the 8th and is recorded with its method and date, without a number. A Whish receipt of the 5th, from the same
-    // number, typed USD 241: its USD 120.50 is recorded with that number, and it is rejected for its amount. An OMT
-    // receipt of the 6th, whose money never comes. The later money fits the first receipt by its method and date (2): it
-    // answers it, the noted money the typed receipt, and the OMT receipt is asked for. Before this review the noted money
-    // went to the receipt of its amount, the later one to the OMT receipt (another method and date), and the typed
-    // receipt was asked for, though its money was recorded
-    const first = receipt(158, 'whish', '2026-11-03', 'Not received yet', 'Whish 70123456');
-    const typed = receipt(159, 'whish', '2026-11-05', 'Wrong amount: we received USD 120.50 on 5 Nov and recorded it', 'Whish 70123456', 24100);
-    const omt = receipt(160, 'omt', '2026-11-06', 'OMT not received yet');
-    const noted = got(161, '2026-11-05', '2026-11-06T12:00:00.000Z', 'Whish from 70 123 456');
-    const later = got(162, '2026-11-03', '2026-11-08T12:00:00.000Z', 'Whish received');
-    assert.deepEqual(open([first, typed, omt, noted, later]), [omt.id]);
-    // V1, the trade-off of the amount (twelfth review), accepted: two fees of USD 120.50 sent by Whish from one number. The
-    // receipt of the 3rd is typed USD 241 (the "Left to pay" figure); the Whish of the 5th never comes. The USD 120.50 of
-    // the 3rd is recorded with that number, the first receipt rejected for its amount, the second as not received. By its
-    // amount, the money answers the second receipt: the first is asked for, though its money was recorded. It looks like
-    // a real USD 241 that never came (R12-1), where this is right; so the README asks to reject such a receipt asking for
-    // the right amount, rather than record its money
+    const noted = 'Whish from 70 123 456';
+    // V1, the trade-off of the amount (twelfth review): two fees of USD 120.50 sent by Whish from one number. The receipt of
+    // the 3rd is typed USD 241 (the "Left to pay" figure); the Whish of the 5th never comes. The USD 120.50 of the 3rd is
+    // recorded with that number, the first receipt rejected for its amount, the second as not received. By its amount, the
+    // money answers the second receipt: the first is asked for, though its money was recorded. It looks like a real USD 241
+    // that never came (R12-1), where this is right; so the README asks to reject a receipt typed with another amount than
+    // its money asking for the right amount, rather than record that money
     const wrong = receipt(163, 'whish', '2026-11-03', 'Wrong amount: we received USD 120.50 on 3 Nov and recorded it', 'Whish 70123456', 24100);
     const never = receipt(164, 'whish', '2026-11-05', 'Not received yet', 'Whish 70123456');
-    assert.deepEqual(open([wrong, never, got(165, '2026-11-03', '2026-11-06T12:00:00.000Z', 'Whish from 70 123 456')]), [wrong.id]);
+    assert.deepEqual(open([wrong, never, got(165, '2026-11-03', '2026-11-06T12:00:00.000Z', noted)]), [wrong.id]);
     // sent in the other order (the receipt of USD 120.50 the 3rd, the typed one the 5th): the same
     const neverFirst = receipt(166, 'whish', '2026-11-03', 'Not received yet', 'Whish 70123456');
     const wrongAfter = receipt(167, 'whish', '2026-11-05', 'Wrong amount: we received USD 120.50 on 5 Nov and recorded it', 'Whish 70123456', 24100);
-    assert.deepEqual(open([neverFirst, wrongAfter, got(168, '2026-11-05', '2026-11-06T12:00:00.000Z', 'Whish from 70 123 456')]),
-      [wrongAfter.id]);
-    // rejected asking for the right amount, its money not recorded: both receipts are asked for
+    assert.deepEqual(open([neverFirst, wrongAfter, got(168, '2026-11-05', '2026-11-06T12:00:00.000Z', noted)]), [wrongAfter.id]);
+    // rejected asking for the right amount, its money not recorded (the README's advice): both receipts are asked for
     assert.deepEqual(open([wrong, never]).sort(), [wrong.id, never.id].sort());
+    // D14-1: the same with another receipt of theirs from that number of neither amount, sent before the typed one (a USD 20
+    // Whish of the 1st that never came): of another amount both, the older one is answered and the typed one is asked for.
+    // Sent after it (the 5th), the USD 20 one is asked for
+    const twenty = receipt(169, 'whish', '2026-11-01', 'Not received yet', 'Whish 70123456', 2000);
+    const typed3 = receipt(170, 'whish', '2026-11-03', 'Wrong amount: we received USD 120.50 on 3 Nov and recorded it', 'Whish 70123456', 24100);
+    const money3 = got(171, '2026-11-03', '2026-11-06T12:00:00.000Z', noted);
+    assert.deepEqual(open([twenty, typed3, money3]), [typed3.id]);
+    const twentyAfter = receipt(172, 'whish', '2026-11-05', 'Not received yet', 'Whish 70123456', 2000);
+    assert.deepEqual(open([typed3, twentyAfter, money3]), [twentyAfter.id]);
+    // V2, three students at USD 120.50, reviewed on the 7th. A Whish receipt of the 3rd, not received yet: its money comes on
+    // the 8th and is recorded with its method and date, without a number. A Whish receipt of the 5th, from the same number,
+    // typed USD 241: its USD 120.50 is recorded with that number, and it is rejected for its amount. An OMT receipt of the
+    // 6th, whose money never comes. The noted money answers the receipt of its amount (the 3rd), the later money the OMT
+    // receipt (as money paid another way), and the typed receipt is asked for: accepted as V1 (fourteenth review, M14-1:
+    // putting a fit of 2 before the amount lost more flows than it won)
+    const first = receipt(158, 'whish', '2026-11-03', 'Not received yet', 'Whish 70123456');
+    const typed = receipt(159, 'whish', '2026-11-05', 'Wrong amount: we received USD 120.50 on 5 Nov and recorded it', 'Whish 70123456', 24100);
+    const omt = receipt(160, 'omt', '2026-11-06', 'OMT not received yet');
+    const money5 = got(161, '2026-11-05', '2026-11-06T12:00:00.000Z', noted);
+    assert.deepEqual(open([first, typed, omt, money5, got(162, '2026-11-03', '2026-11-08T12:00:00.000Z', 'Whish received')]), [typed.id]);
+    // recorded as the README says, the later money noted with the sender's number too: the OMT receipt is asked for
+    assert.deepEqual(open([first, typed, omt, money5, got(173, '2026-11-03', '2026-11-08T12:00:00.000Z', noted)]), [omt.id]);
+    // or the typed receipt's money not recorded (the README's advice): the typed receipt and the OMT one are asked for
+    assert.deepEqual(open([first, typed, omt, got(174, '2026-11-03', '2026-11-08T12:00:00.000Z', 'Whish received')]).sort(),
+      [typed.id, omt.id].sort());
+  });
+
+  test('the amount before a fit of 2 of another payment; fits of 1 before fits of 2; a fit by date before a copy (fourteenth review, M14-1, M14-3)', () => {
+    const receipt = (n: number, method: Payment['method'], amount_cents: number, paid_on: string, created_at: string, reviewed_at: string,
+      review_note: string, reference = '') =>
+      payment(n, 1, { status: 'rejected', review_note, method, reference, amount_cents, paid_on, created_at, reviewed_at });
+    const got = (n: number, method: Payment['method'], amount_cents: number, paid_on: string, created_at: string, reference: string) =>
+      recordedPayment(n, 1, { method, amount_cents, reference, paid_on, created_at });
+    // M14-1: two fees of USD 120.50 sent by bank on the 5th, one from the club's account (its receipt holds that number),
+    // one from a parent's (a receipt with no number, sent the 7th with the date of that day); a USD 241 receipt from the
+    // club's account (the 8th) whose money never comes. All rejected on the 9th as not received. On the 12th both USD 120.50
+    // arrive and are recorded, dated the 5th: one noted with the club's account, one not. The noted money answers the
+    // receipt of its amount, the other the receipt with no number (by its method): the USD 241 one is asked for. The money
+    // that is not noted has the club's receipt's method and date (a fit of 2), but the amount goes first
+    const at9 = '2026-11-09T09:00:00.000Z';
+    const club = receipt(175, 'bank_transfer', 12050, '2026-11-05', '2026-11-05T10:00:00.000Z', at9, 'Not received yet', 'Acct 0012345678');
+    const parent = receipt(176, 'bank_transfer', 12050, '2026-11-07', '2026-11-07T10:00:00.000Z', at9, 'Not received yet');
+    const big = receipt(177, 'bank_transfer', 24100, '2026-11-08', '2026-11-08T10:00:00.000Z', at9, 'Not received yet', 'Acct 0012345678');
+    assert.deepEqual(open([club, parent, big, got(178, 'bank_transfer', 12050, '2026-11-05', '2026-11-12T12:00:00.000Z', 'Acct from 0012345678'),
+      got(179, 'bank_transfer', 12050, '2026-11-05', '2026-11-12T12:05:00.000Z', 'Received')]), [big.id]);
+    // also when the parent's money is recorded first, noted with the parent's account, and the club then sends a receipt
+    // for it (no number, dated the 8th), rejected as already recorded: the club still reads that the USD 241 one is not
+    // received, never "Already recorded" (four students at USD 120.50)
+    const club2 = receipt(180, 'bank_transfer', 12050, '2026-11-05', '2026-11-05T10:00:00.000Z', at9, 'Not received yet', 'Acct 0012345678');
+    const big2 = receipt(181, 'bank_transfer', 24100, '2026-11-06', '2026-11-06T10:00:00.000Z', '2026-11-09T09:05:00.000Z', 'Not received yet',
+      'Acct 0012345678');
+    const parentMoney = got(182, 'bank_transfer', 12050, '2026-11-05', '2026-11-07T12:00:00.000Z', 'Acct from 0098765432');
+    const parent2 = receipt(183, 'bank_transfer', 12050, '2026-11-08', '2026-11-08T10:00:00.000Z', '2026-11-09T09:10:00.000Z',
+      'Already recorded: bank transfer of 5 Nov');
+    const clubMoney = got(184, 'bank_transfer', 12050, '2026-11-05', '2026-11-10T12:00:00.000Z', 'Acct from 0012345678');
+    const payments = [club2, big2, parentMoney, parent2, clubMoney];
+    assert.deepEqual(open(payments), [big2.id]);
+    const data = schoolDashboard({ cats: categories({ 'fire-fighter-8-9': 12050 }),
+      students: [1, 2, 3, 4].map((n) => student(n, 1, 'fire-fighter-8-9')), payments });
+    const shown = textOf(render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop })));
+    assert.ok(shown.includes('Your payment receipt was rejected: "Not received yet".'), shown);
+    assert.equal(shown.includes('Already recorded'), false, shown);
+    // M14-3: the most fits of 1 before the most fits of 2. OMT receipts of USD 120.50, all rejected on the 12th: one with a
+    // number, dated the 10th; one with no number, sent the 11th with the date of that day (a transfer of the 10th); one with
+    // no number, dated and sent the 12th, whose money never comes. That afternoon the first one's money is recorded with
+    // the window's date (the 12th) and its number, the second one's with its real date (the 10th). Both would fit by method
+    // and date elsewhere (the first receipt, the last one); the number goes first: the last receipt is asked for
+    const at12 = '2026-11-12T11:00:00.000Z';
+    const withNumber = receipt(185, 'omt', 12050, '2026-11-10', '2026-11-10T10:00:00.000Z', at12, 'Not received yet', 'OMT 0123456');
+    const sentNext = receipt(186, 'omt', 12050, '2026-11-11', '2026-11-11T10:00:00.000Z', at12, 'Not received yet');
+    const sentToday = receipt(187, 'omt', 12050, '2026-11-12', '2026-11-12T10:00:00.000Z', at12, 'Not received yet');
+    assert.deepEqual(open([withNumber, sentNext, sentToday, got(188, 'omt', 12050, '2026-11-12', '2026-11-12T14:00:00.000Z', 'OMT 0123456'),
+      got(189, 'omt', 12050, '2026-11-10', '2026-11-12T14:05:00.000Z', 'Received')]), [sentToday.id]);
+    // M14-3: a fit by date before a copy. USD 50 receipts, all rejected on the 25th: by bank (the 3rd, sent the 4th), whose
+    // money never comes; by Whish (the 6th), whose money came in cash, recorded on the 8th and dated the 6th (its date, not
+    // its method); in cash (dated the 10th, sent the 13th), its cash recorded that afternoon (its method). The cash of the
+    // 8th is also a copy of the cash receipt (of its amount and method, recorded before it was sent), but its date goes
+    // first: the bank receipt is asked for
+    const at25 = '2026-11-25T09:00:00.000Z';
+    const bank = receipt(190, 'bank_transfer', 5000, '2026-11-03', '2026-11-04T10:00:00.000Z', at25, 'Not received yet', 'Acct 04835731');
+    const whish = receipt(191, 'whish', 5000, '2026-11-06', '2026-11-06T10:00:00.000Z', at25, 'Not received yet', 'Whish 70123456');
+    const cashReceipt = receipt(192, 'cash', 5000, '2026-11-10', '2026-11-13T10:00:00.000Z', at25, 'Not received yet');
+    assert.deepEqual(open([bank, whish, cashReceipt, got(193, 'cash', 5000, '2026-11-06', '2026-11-08T12:00:00.000Z', 'Received'),
+      got(194, 'cash', 5000, '2026-11-13', '2026-11-13T14:00:00.000Z', 'Received')]), [bank.id]);
   });
 
   test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {
@@ -1186,7 +1257,8 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     }
     assert.ok(shapes.size >= 100, `the tables vary: ${shapes.size} shapes`);
     // as unansweredRejections builds them: one row per receipt, one column per payment then one per receipt to stay open;
-    // a fit from 0 (none) to 5; of a fit of 1, another amount or not; a copy or not (never of another amount)
+    // a fit from 0 (none) to 5; of a fit of 1, another amount or not; a copy or not (never of another amount, nor at a fit
+    // of 5: a copy has the receipt's method or the date of one of its copies)
     for (let round = 0; round < 600; round++) {
       const receipts = 1 + next(5);
       const paid = next(6);
@@ -1195,11 +1267,14 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
           const f = next(3) === 0 ? 0 : 1 + next(5);
           const other = f === 1 && next(2) === 0;
           return f === 0 ? [2, 0, 0, 0, 0, 0, 0, 0, 0]
-            : [0, f > 1 ? 1 : 0, f > 2 ? 1 : 0, other ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0, other ? 1 : next(2), i, j];
+            : [0, f > 1 ? 1 : 0, other ? 1 : 0, f > 2 ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0, other || f === 5 ? 1 : next(2), i, j];
         }),
         ...Array.from({ length: receipts }, () => [1, 0, 0, 0, 0, 0, 0, 0, 0]),
       ]), `club ${round}`);
     }
+    // the ninth number decides against the order of the columns: the older payment (age 0) is the second column, so a
+    // solver that compared 8 numbers only would keep the first (fourteenth review, M14-3)
+    assert.deepEqual(cheapestAssignment([[[0, 0, 0, 0, 0, 0, 1, 0, 1], [0, 0, 0, 0, 0, 0, 1, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0, 0]]]), [1]);
     assert.deepEqual(cheapestAssignment([]), []);
     assert.throws(() => cheapestAssignment([[[1]], [[2]]]), /more rows than columns/);
   });
