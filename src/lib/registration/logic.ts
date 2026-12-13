@@ -402,6 +402,76 @@ export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[
   return out;
 }
 
+/**
+ * The cheapest way to give each row a column of its own (no more rows than columns). A cost is a list of numbers, all of
+ * the same length: costs add up number by number and compare number by number, the first one that differs deciding. The
+ * Hungarian method (Kuhn and Munkres) with potentials, exact, in rows² × columns steps. Returns the column of each row.
+ * The rejected receipts of a club and the payments recorded for it use it (unansweredRejections).
+ */
+export function cheapestAssignment(cost: number[][][]): number[] {
+  const n = cost.length;
+  if (n === 0) return [];
+  const m = cost[0].length;
+  if (m < n) throw new Error('cheapestAssignment: more rows than columns');
+  const size = cost[0][0].length;
+  const zero = () => new Array<number>(size).fill(0);
+  const plus = (a: number[], b: number[]) => a.map((x, k) => x + b[k]);
+  const minus = (a: number[], b: number[]) => a.map((x, k) => x - b[k]);
+  const below = (a: number[], b: number[]) => {
+    for (let k = 0; k < size; k++) if (a[k] !== b[k]) return a[k] < b[k];
+    return false;
+  };
+  // Rows and columns count from 1 here; column 0 is where each row starts. rowIn[j] is the row given column j (0: none).
+  const u = Array.from({ length: n + 1 }, zero);
+  const v = Array.from({ length: m + 1 }, zero);
+  const rowIn = new Array<number>(m + 1).fill(0);
+  const way = new Array<number>(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    rowIn[0] = i;
+    let j0 = 0;
+    const least = new Array<number[] | null>(m + 1).fill(null); // null: not reached yet
+    const done = new Array<boolean>(m + 1).fill(false);
+    do {
+      done[j0] = true;
+      const i0 = rowIn[j0];
+      let delta: number[] | null = null;
+      let j1 = 0;
+      for (let j = 1; j <= m; j++) {
+        if (done[j]) continue;
+        const reduced = minus(minus(cost[i0 - 1][j - 1], u[i0]), v[j]);
+        const known = least[j];
+        if (known === null || below(reduced, known)) {
+          least[j] = reduced;
+          way[j] = j0;
+        }
+        const now = least[j] as number[];
+        if (delta === null || below(now, delta)) {
+          delta = now;
+          j1 = j;
+        }
+      }
+      const step = delta as number[]; // a free column is always left: rows <= columns
+      for (let j = 0; j <= m; j++) {
+        if (done[j]) {
+          u[rowIn[j]] = plus(u[rowIn[j]], step);
+          v[j] = minus(v[j], step);
+        } else {
+          least[j] = minus(least[j] as number[], step);
+        }
+      }
+      j0 = j1;
+    } while (rowIn[j0] !== 0);
+    do {
+      const j1 = way[j0];
+      rowIn[j0] = rowIn[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+  const columnOf = new Array<number>(n).fill(-1);
+  for (let j = 1; j <= m; j++) if (rowIn[j] !== 0) columnOf[rowIn[j] - 1] = j - 1;
+  return columnOf;
+}
+
 /** Digits only, without one leading 00961, 961 or 0, so that every way of typing a Lebanese number compares. */
 export function phoneSearchDigits(v: string): string {
   const digits = toAsciiDigits(v ?? '').replace(/\D/g, '');

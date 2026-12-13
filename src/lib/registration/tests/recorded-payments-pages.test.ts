@@ -21,7 +21,8 @@ import { Modal } from '@/app/registration/Modal';
 import { api } from '@/app/registration/request';
 import { WA, formatDateTime } from '@/lib/registration/format';
 import {
-  computeStatement, otherTransferNumber, paymentLookalikes, paymentNumber, referenceNumbers, sameTransferNumber, simFeeCovered,
+  cheapestAssignment, computeStatement, otherTransferNumber, paymentLookalikes, paymentNumber, referenceNumbers, sameTransferNumber,
+  simFeeCovered,
 } from '@/lib/registration/logic';
 import type { Payment } from '@/lib/registration/types';
 import { UUID_RE } from '@/lib/registration/validate';
@@ -797,7 +798,7 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     assert.deepEqual(open([c2, c1, c3]), [c3.id], 'asked once: the last copy');
   });
 
-  test('money recorded after the receipts were sent goes to the receipt of its method first, else to the oldest one', () => {
+  test('money recorded after the receipts were sent goes to the receipt of its method first, then of its date, else to the oldest one', () => {
     // an OMT receipt and a Whish receipt of the same amount, both rejected; you then received and recorded the Whish money
     const omt = payment(50, 1, { status: 'rejected', review_note: 'OMT not received', reference: 'OMT 0123456',
       created_at: '2026-11-20T10:00:00.000Z', reviewed_at: '2026-11-21T11:05:00.000Z' });
@@ -807,8 +808,9 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
       reference: '', paid_on, created_at: '2026-11-22T09:00:00.000Z' });
     assert.deepEqual(open([omt, whish, got('whish')]), [omt.id], 'the Whish money: the Whish receipt');
     assert.deepEqual(open([omt, whish, got('omt')]), [whish.id], 'the OMT money: the OMT receipt');
-    // cash, even on the date of the newer receipt: recorded after both were sent, so not a copy; the oldest receipt
-    assert.deepEqual(open([omt, whish, got('cash', '2026-11-21')]), [whish.id]);
+    // cash on the date of the newer receipt: that receipt (ninth review, R9-2); on another date, the oldest receipt
+    assert.deepEqual(open([omt, whish, got('cash', '2026-11-21')]), [omt.id]);
+    assert.deepEqual(open([omt, whish, got('cash')]), [whish.id]);
   });
 
   test('small figures of a note are not a transfer number; the same number next to other figures is that number (seventh review, R7-1)', () => {
@@ -878,6 +880,107 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     const omt18 = { ...r18, method: 'omt' as const };
     const whish20 = { ...r19, paid_on: '2026-11-20' };
     assert.deepEqual(open([w18, omt18, whish20]), [omt18.id], 'a receipt of its method before one of its date');
+  });
+
+  test('a payment goes to the receipt it fits most closely, recorded before or after it; as many as possible (ninth review)', () => {
+    const rejectedAt = '2026-11-22T18:00:00.000Z';
+    const receipt = (n: number, method: Payment['method'], paid_on: string, created_at: string, review_note: string, reference = '') =>
+      payment(n, 1, { status: 'rejected', review_note, method, reference, amount_cents: 12050, paid_on, created_at, reviewed_at: rejectedAt });
+    const got = (n: number, method: Payment['method'], paid_on: string, created_at: string, reference = '') =>
+      recordedPayment(n, 1, { method, amount_cents: 12050, reference, paid_on, created_at });
+    // R9-1: three teams. Team 1's cash recorded on 20 November, then its receipt (a copy); team 2's OMT receipt of the 20th;
+    // team 3's cash receipt of the 22nd; all rejected. Then team 3's cash is recorded: team 2's OMT money is the one missing.
+    const cash20 = got(70, 'cash', '2026-11-20', '2026-11-20T12:00:00.000Z');
+    const team1 = receipt(71, 'cash', '2026-11-20', '2026-11-21T10:00:00.000Z', 'Already recorded');
+    const team2 = receipt(72, 'omt', '2026-11-20', '2026-11-21T11:00:00.000Z', 'OMT not received');
+    const team3 = receipt(73, 'cash', '2026-11-22', '2026-11-22T10:00:00.000Z', 'Blurred photo');
+    const cash23 = got(74, 'cash', '2026-11-23', '2026-11-23T09:00:00.000Z');
+    assert.deepEqual(open([cash20, team1, team2, team3]), [team2.id, team3.id]);
+    assert.deepEqual(open([cash20, team1, team2, team3, cash23]), [team2.id], 'the OMT receipt is still asked for');
+    assert.deepEqual(open([cash20, team1, { ...team2, created_at: '2026-11-20T15:00:00.000Z' }, team3, cash23]), [team2.id], 'sent earlier');
+    // what the club sees (three students at USD 120.50): the OMT receipt is asked for again, with its note
+    const data = schoolDashboard({ cats: categories({ 'fire-fighter-8-9': 12050 }), students: [1, 2, 3].map((n) => student(n, 1, 'fire-fighter-8-9')),
+      payments: [cash20, team1, team2, team3, cash23] });
+    const shown = textOf(render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop })));
+    assert.ok(shown.includes('Your payment receipt was rejected: "OMT not received".'), shown);
+    // R9-2: two OMT receipts, of the 15th and of the 21st, rejected; the OMT money of the 21st is then recorded
+    const omt15 = receipt(75, 'omt', '2026-11-15', '2026-11-15T10:00:00.000Z', 'OMT not received yet');
+    const omt21 = receipt(76, 'omt', '2026-11-21', '2026-11-21T10:00:00.000Z', 'OMT not received yet');
+    assert.deepEqual(open([omt15, omt21, got(77, 'omt', '2026-11-21', '2026-11-22T09:00:00.000Z')]), [omt15.id], 'its method and date');
+    assert.deepEqual(open([omt15, omt21, got(77, 'omt', '2026-11-22', '2026-11-22T09:00:00.000Z')]), [omt21.id], 'else the oldest');
+    // a cash receipt of the 19th; cash recorded on the 20th; then an OMT receipt dated the 20th: the cash is the cash receipt's
+    const cashReceipt = receipt(78, 'cash', '2026-11-19', '2026-11-19T10:00:00.000Z', 'Cash not received yet');
+    const omtOf20 = receipt(79, 'omt', '2026-11-20', '2026-11-20T14:00:00.000Z', 'Blurred photo');
+    assert.deepEqual(open([cashReceipt, got(80, 'cash', '2026-11-20', '2026-11-20T12:00:00.000Z'), omtOf20]), [omtOf20.id],
+      'its method before the date of a copy');
+    // R9-3: a note with the Whish number answers that receipt, and the bank money the bank receipt: the cash receipt is left
+    const whishNo = receipt(81, 'whish', '2026-11-13', '2026-11-17T09:24:00.000Z', 'Blurred photo', 'Whish 0780071');
+    const bank18 = receipt(82, 'bank_transfer', '2026-11-18', '2026-11-18T08:25:00.000Z', 'Not received');
+    const cash14 = receipt(83, 'cash', '2026-11-14', '2026-11-14T16:43:00.000Z', 'Blurred photo');
+    assert.deepEqual(open([whishNo, bank18, cash14, got(84, 'cash', '2026-11-17', '2026-11-17T14:38:00.000Z', 'Whish 0780071'),
+      got(85, 'bank_transfer', '2026-11-22', '2026-11-22T09:00:00.000Z')]), [cash14.id]);
+    // three receipts, three payments that can answer them all only one way
+    const w6 = receipt(86, 'whish', '2026-11-06', '2026-11-07T10:00:00.000Z', 'Blurred photo');
+    const w11 = receipt(87, 'whish', '2026-11-11', '2026-11-11T16:46:00.000Z', 'Blurred photo', 'Whish 0502414');
+    const trx = receipt(88, 'bank_transfer', '2026-11-11', '2026-11-11T14:11:00.000Z', 'Blurred photo', 'TRX 11988248');
+    const three = [w6, w11, trx, got(89, 'whish', '2026-11-06', '2026-11-16T09:00:00.000Z', 'Whish 0249418'),
+      got(90, 'whish', '2026-11-14', '2026-11-14T09:00:00.000Z'), got(91, 'cash', '2026-11-11', '2026-11-11T13:11:00.000Z')];
+    assert.deepEqual(open(three.map((x) => ({ ...x, reviewed_at: x.receipt_type === null ? x.reviewed_at : '2026-11-12T10:00:00.000Z' }))), []);
+    // the older payments answer first, so that newer ones are left for a receipt that they reach together: USD 50 in
+    // cash rejected on the 1st, USD 100 by OMT rejected on the 5th; then USD 50 in cash recorded on the 2nd, 6th and 7th
+    const fifty = receipt(92, 'cash', '2026-11-01', '2026-11-01T10:00:00.000Z', 'Blurred photo');
+    const hundred = receipt(93, 'omt', '2026-11-05', '2026-11-05T10:00:00.000Z', 'OMT not received');
+    const cashOn = (n: number, d: string) => got(n, 'cash', `2026-11-${d}`, `2026-11-${d}T10:00:00.000Z`);
+    const both = [{ ...fifty, amount_cents: 5000 }, { ...hundred, amount_cents: 10000 }, { ...cashOn(94, '02'), amount_cents: 5000 },
+      { ...cashOn(95, '06'), amount_cents: 5000 }, { ...cashOn(96, '07'), amount_cents: 5000 }];
+    assert.deepEqual(open(both), [], 'the cash of the 2nd answers USD 50; the 6th and 7th add up to USD 100');
+  });
+
+  test('cheapestAssignment: the cheapest of all the ways, checked one by one on small tables (costs compared number by number)', () => {
+    let seed = 20261213;
+    const next = (k: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % k;
+    };
+    const compare = (a: number[], b: number[]) => {
+      for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] - b[k];
+      return 0;
+    };
+    const total = (cost: number[][][], columns: number[]) =>
+      columns.reduce((sum, j, i) => sum.map((x, k) => x + cost[i][j][k]), cost[0][0].map(() => 0));
+    const cheapest = (cost: number[][][]) => {
+      let best: number[] | null = null;
+      const taken: number[] = [];
+      const visit = (i: number) => {
+        if (i === cost.length) {
+          const t = total(cost, taken);
+          if (best === null || compare(t, best) < 0) best = t;
+          return;
+        }
+        for (let j = 0; j < cost[0].length; j++) {
+          if (taken.includes(j)) continue;
+          taken.push(j);
+          visit(i + 1);
+          taken.pop();
+        }
+      };
+      visit(0);
+      return best as unknown as number[];
+    };
+    for (let round = 0; round < 600; round++) {
+      const rows = 1 + next(4);
+      const columns = rows + next(3);
+      const size = 1 + next(4);
+      const span = 1 + next(5);
+      const cost = Array.from({ length: rows }, () => Array.from({ length: columns }, () =>
+        Array.from({ length: size }, () => next(span) - (round % 2))));
+      const got = cheapestAssignment(cost);
+      assert.equal(new Set(got).size, rows, `round ${round}: one column each`);
+      assert.ok(got.every((j) => j >= 0 && j < columns), `round ${round}`);
+      assert.deepEqual(total(cost, got), cheapest(cost), `round ${round}`);
+    }
+    assert.deepEqual(cheapestAssignment([]), []);
+    assert.throws(() => cheapestAssignment([[[1]], [[2]]]), /more rows than columns/);
   });
 
   test('two receipts on two dates with the same short label are two receipts (sixth review, R6-4)', () => {

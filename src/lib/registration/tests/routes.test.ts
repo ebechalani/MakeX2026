@@ -2317,6 +2317,68 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 2000);
   });
 
+  test('a press that brought a removed payment back and then failed (500) does not keep it: the next press removes it (ninth review, S9-1)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const store = demo();
+    const { removed, record, byId } = store.payments;
+    // the press passed its first look before route 29 kept the id and deleted the row; its insert came after the delete
+    const racing = () => {
+      let looked = 0;
+      store.payments.removed = async (x) => (looked++ === 0 ? false : removed.call(store.payments, x));
+      store.payments.record = async (row, now) => {
+        assert.equal(await store.payments.removeRecorded(row.id), true, 'route 29 removes the first press');
+        return record.call(store.payments, row, now);
+      };
+    };
+    const variants: [string, () => void][] = [
+      ['its second look fails', () => {
+        racing();
+        const second = store.payments.removed;
+        let calls = 0;
+        store.payments.removed = async (x) => {
+          if (calls++ === 1) throw new Error('payment removed: timeout');
+          return second.call(store.payments, x);
+        };
+      }],
+      ['its answer is lost and the row cannot be read', () => {
+        racing();
+        const inserting = store.payments.record;
+        store.payments.record = async (row, now) => {
+          await inserting.call(store.payments, row, now);
+          throw new Error('payment record: timeout');
+        };
+        store.payments.byId = async () => { throw new Error('payment byId: timeout'); };
+      }],
+    ];
+    for (const [what, fail] of variants) {
+      const q = await recorded(admin, s.id, { amount: '25.00' });
+      fail();
+      try {
+        const { value: failed } = await quietly(() => recordPayment(admin, recordBody(s.id, { id: q.id, amount: '25.00' })));
+        assert.equal(failed.status, 500, what);
+      } finally {
+        store.payments.removed = removed;
+        store.payments.record = record;
+        store.payments.byId = byId;
+      }
+      assert.deepEqual((await demo().payments.list()).map((x) => x.id), [q.id], `${what}: the row came back`);
+      assert.equal(await demo().payments.removed(q.id), true, what);
+      // the window says to press again: that press answers 410 and removes the row
+      const again = await recordPayment(admin, recordBody(s.id, { id: q.id, amount: '25.00' }));
+      assert.equal(again.status, 410, what);
+      assert.deepEqual(await bodyOf(again), REMOVED);
+      assert.deepEqual(await demo().payments.list(), [], `${what}: not kept`);
+      assert.equal((await dashboard(s.cookie)).statement?.verified_cents ?? 0, 0, what);
+    }
+    // a removed id with no row left: 410, nothing else changes
+    const gone = await recorded(admin, s.id, { amount: '20.00' });
+    assert.equal((await removeRecorded(admin, gone.id)).status, 200);
+    const kept = await recorded(admin, s.id, { amount: '30.00' });
+    assert.equal((await recordPayment(admin, recordBody(s.id, { id: gone.id }))).status, 410);
+    assert.deepEqual((await demo().payments.list()).map((x) => x.id), [kept.id]);
+  });
+
   test('a record that was saved but whose answer was lost → 201 once; one that was not saved → 500 and nothing stored', async () => {
     const admin = await adminCookie();
     const s = await approvedSchool(admin);

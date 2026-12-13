@@ -20,7 +20,8 @@ import { UUID_RE, validatePaymentFields } from '@/lib/registration/validate';
 // one, with the values of the first press (the window says when they differ from what it sent), also when the account's
 // status changed in between. An id that is not a UUID is ignored (a new one is made); the id of any other payment answers
 // 409 and changes nothing; the id of a payment removed in the Payments tab (route 29 keeps it) answers 410 and is never
-// saved again, also when this press reached the database while it was being removed. Only these six fields are read
+// saved again, also when this press reached the database while it was being removed (and a row that an earlier press
+// brought back before it failed is removed again). Only these six fields are read
 // (D17). A database where supabase/payments-recorded.sql was not run answers 503 with the file to run; the rest of the
 // portal works as before.
 
@@ -62,7 +63,12 @@ export async function POST(req: NextRequest) {
     const removed = async () => sentId !== null && await store.payments.removed(sentId).catch((e: unknown) => {
       throw isNotSetUp(e) ? new HttpError(503, S.notReady) : e;
     });
-    if (await removed()) throw new HttpError(410, S.removed);
+    if (await removed()) {
+      // An earlier press with this id may have inserted it again after the removal and then failed before it could look
+      // (500, so the window says to press again): its row is removed now.
+      await store.payments.removeRecorded(id);
+      throw new HttpError(410, S.removed);
+    }
     if (account.status !== 'approved' && account.status !== 'suspended') {
       // The first press was saved, its answer was lost, and the account's status changed before this press: the payment of
       // the first press is answered as saved. Else field account_id: the window reloads, so the page behind shows the

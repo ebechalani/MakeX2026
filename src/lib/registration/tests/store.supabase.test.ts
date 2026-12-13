@@ -533,7 +533,8 @@ describe('supabase store: payments received outside the portal (payments-recorde
     assert.equal((await store.payments.list())[0].receipt_type, null);
   });
   test('removeRecorded: finds the recorded payment, keeps its id, then one DELETE for this id and an empty receipt path only; reports whether a row matched; a malformed id is never sent (W8-1)', async () => {
-    let found: unknown = { id: ACC };
+    // PostgREST answers rows as an array, also for maybeSingle() (ninth review, S9-3: an object would pass without it)
+    let found: unknown[] = [{ id: ACC }];
     let rows: unknown[] = [{ id: ACC }];
     let kept: Response | undefined;
     const { store, calls } = fake((c) => {
@@ -563,7 +564,7 @@ describe('supabase store: payments received outside the portal (payments-recorde
     kept = undefined;
     rows = [];
     assert.equal(await store.payments.removeRecorded(ACC), false, 'deleted meanwhile');
-    found = null;
+    found = [];
     const before = calls.length;
     assert.equal(await store.payments.removeRecorded(ACC), false, 'none to remove: nothing is kept');
     assert.equal(calls.length, before + 1);
@@ -571,13 +572,13 @@ describe('supabase store: payments received outside the portal (payments-recorde
     assert.equal(calls.length, before + 1);
   });
   test('removed: one read of reg_removed_payments by id; a malformed id is never sent; before the file was run, NotSetUpError (W8-1)', async () => {
-    let answer: Response = json({ id: ACC });
+    let answer: Response = json([{ id: ACC }]); // an array, as PostgREST answers (S9-3)
     const { store, calls } = fake(() => answer);
     assert.equal(await store.payments.removed(ACC), true);
     assert.equal(calls[0].method, 'GET');
     assert.equal(calls[0].path, '/rest/v1/reg_removed_payments');
     assert.equal(calls[0].params.get('id'), `eq.${ACC}`);
-    answer = json(null);
+    answer = json([]);
     assert.equal(await store.payments.removed(ACC), false);
     assert.equal(await store.payments.removed('abc'), false);
     assert.equal(calls.length, 2);

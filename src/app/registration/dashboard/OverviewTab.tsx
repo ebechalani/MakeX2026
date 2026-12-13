@@ -6,7 +6,8 @@
 // because the school must send the receipt again (UX review 1b), unless nothing is left to pay. With no student yet, the way to add one comes first.
 import { quotedNote } from '@/lib/registration/format';
 import {
-  categoryRoster, otherTransferNumber, paymentNumber, sameTransferNumber, todayIn, type CategoryRoster, type RosterRow,
+  categoryRoster, cheapestAssignment, otherTransferNumber, paymentNumber, sameTransferNumber, todayIn, type CategoryRoster,
+  type RosterRow,
 } from '@/lib/registration/logic';
 import type { Payment, PaymentMethod, SchoolDashboard, Statement } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
@@ -50,19 +51,18 @@ const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
  * The same receipt sent again is one sum of money, from the first time it was sent: the same amount and method, and the
  * same number on the same date (with no number, the same reference); or the same number of 5 digits or more when one of
  * them is dated the day it was sent, for the form starts on today; and a copy of a copy, so that the groups do not depend
- * on the order of the list. Each recorded payment answers one receipt only. How closely a payment fits a receipt, the
- * closest first:
- * 1. its note holds the receipt's number (sameTransferNumber): the transfer number noted when it was recorded;
- * 2. a copy, recorded before the receipt was last sent, with its amount: by its method and the date of one of its copies,
- *    then by its method, then by that date (both forms start on today, so a copy often has another date);
- * 3. that money paid another way, recorded after the receipt was first sent, of exactly its amount: by its method, then
- *    by any method (a photo rejected, then the money it shows recorded once received).
- * Fit by fit, from the closest, each receipt still open takes a payment that fits it that closely or more, the oldest
- * receipt first: a free one, or one that another receipt holds if that receipt can take another one instead (augmenting
- * paths). So as many receipts as possible are answered, whatever the order in which the payments were recorded or the
- * receipts sent, and a receipt once answered stays answered.
- * 4. Then each receipt still open takes the oldest payments left, recorded after it, that add up to its amount or more (in
- *    whichever order the cash was recorded and the receipt rejected, and also after "Change decision").
+ * on the order of the list. A recorded payment is that money when its note holds the receipt's number (sameTransferNumber:
+ * the transfer number noted when it was recorded), whatever its amount; or, of exactly its amount, when it is a copy
+ * (recorded before the receipt was last sent, by its method or on the date of one of its copies: both forms start on
+ * today, so a copy often has another date) or that money paid another way (recorded after the receipt was first sent: a
+ * photo rejected, then the money it shows recorded once received). How closely it fits, the closest first: 1 its number;
+ * 2 its method and the date of a copy; 3 its method; 4 that date; 5 neither.
+ * Each recorded payment answers one receipt only, and they answer as many receipts as possible; among the ways to do so,
+ * the one with the most fits of 1, then of 2, and so on, then the older receipts and the older payments: an assignment
+ * problem, solved exactly (cheapestAssignment). So when a payment fits two receipts and only one can be answered, it goes
+ * to the one it fits more closely, else to the older one, whatever the order of the list.
+ * Then each receipt still open takes the oldest payments left, recorded after it, that add up to its amount or more (in
+ * whichever order the cash was recorded and the receipt rejected, and also after "Change decision").
  * A payment noted with another number of the same kind of transfer (bank, OMT or Whish: otherTransferNumber) is another
  * transfer: never a copy, and never that money when it was paid before the receipt was first sent. A smaller recorded
  * payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
@@ -104,38 +104,36 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
   // Recorded after the receipt was first sent, and not another transfer paid before that day.
   const paidAnotherWay = (q: Payment, g: Group) => q.created_at > g.first
     && !(otherTransfer(q, g.receipt) && q.paid_on < sentDay(g.first));
-  // How closely a payment fits a receipt: 1 its number; 2 to 4 a copy by method and date, method, date; 5 and 6 that money
-  // by its method, by any method; 0 not at all.
+  // How closely a payment fits a receipt: 1 its number; else, of its amount, a copy (by its method or on the date of a
+  // copy, and not another transfer) or that money paid another way: 2 by its method and on that date, 3 by its method, 4 on
+  // that date, 5 neither; 0 not at all.
   const fit = (g: Group, q: Payment): number => {
     if (sameTransferNumber(q.reference, g.receipt.reference)) return 1;
     if (q.amount_cents !== g.receipt.amount_cents) return 0;
     const method = q.method === g.receipt.method;
     const date = g.copies.some((c) => c.paid_on === q.paid_on);
-    if (q.created_at < g.last && !otherTransfer(q, g.receipt) && (method || date)) return method && date ? 2 : method ? 3 : 4;
-    if (paidAnotherWay(q, g)) return method ? 5 : 6;
-    return 0;
+    const copy = q.created_at < g.last && !otherTransfer(q, g.receipt) && (method || date);
+    if (!copy && !paidAnotherWay(q, g)) return 0;
+    return method && date ? 2 : method ? 3 : date ? 4 : 5;
   };
-  const holder = new Map<Payment, Group>();
-  // The payment that fits the receipt by this step or a closer one: a free one, or one whose receipt can take another
-  // (augmenting path); the closest fit first, then the oldest payment.
-  const take = (g: Group, step: number, tried: Set<Payment>): boolean => {
-    const fits = recorded.map((q) => ({ q, f: fit(g, q) })).filter((x) => x.f > 0 && x.f <= step).sort((a, b) => a.f - b.f);
-    for (const { q } of fits) {
-      if (tried.has(q)) continue;
-      tried.add(q);
-      const other = holder.get(q);
-      if (other === undefined || take(other, step, tried)) {
-        holder.set(q, g);
-        g.open = false;
-        return true;
-      }
+  // One row per receipt; one column per payment, then one per receipt for "stays open". The cost, compared in this order:
+  // stays open (2 for a payment that does not fit it at all); not fit 1, not 2 or closer, not 3 or closer, not 4 or
+  // closer; the receipt's age, then the payment's (0 = the oldest).
+  const fits = groups.map((g) => recorded.map((q) => fit(g, q)));
+  const staysOpen = [1, 0, 0, 0, 0, 0, 0];
+  const cost = fits.map((row, i) => [
+    ...row.map((f, j) => (f === 0 ? [2, 0, 0, 0, 0, 0, 0]
+      : [0, f > 1 ? 1 : 0, f > 2 ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0, i, j])),
+    ...groups.map(() => staysOpen),
+  ]);
+  const matched = new Set<Payment>();
+  cheapestAssignment(cost).forEach((j, i) => {
+    if (j < recorded.length && fits[i][j] > 0) {
+      matched.add(recorded[j]);
+      groups[i].open = false;
     }
-    return false;
-  };
-  for (let step = 1; step <= 6; step++) {
-    for (const g of groups) if (g.open) take(g, step, new Set());
-  }
-  const unused = recorded.filter((q) => !holder.has(q));
+  });
+  const unused = recorded.filter((q) => !matched.has(q));
   for (const g of groups) {
     if (!g.open) continue;
     const used: Payment[] = [];
