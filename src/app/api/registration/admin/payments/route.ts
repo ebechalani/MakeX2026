@@ -19,14 +19,18 @@ import { UUID_RE, validatePaymentFields } from '@/lib/registration/validate';
 // organiser presses the button again, the same id comes back and the payment already saved is answered, never a second
 // one, with the values of the first press (the window says when they differ from what it sent), also when the account's
 // status changed in between. An id that is not a UUID is ignored (a new one is made); the id of any other payment answers
-// 409 and changes nothing. Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not
-// run answers 503 with the file to run; the rest of the portal works as before.
+// 409 and changes nothing; the id of a payment removed in the Payments tab (route 29 keeps it) answers 410 and is never
+// saved again, also when this press reached the database while it was being removed. Only these six fields are read
+// (D17). A database where supabase/payments-recorded.sql was not run answers 503 with the file to run; the rest of the
+// portal works as before.
 
 const S = {
   account: 'Choose the school or club.',
   status: 'Approve this school or club first: only an approved or suspended account has fees to pay.',
   notReady: 'The database is not ready for payments received outside the portal: run supabase/payments-recorded.sql in '
     + 'Supabase (see the README), then try again.',
+  removed: 'This payment was removed in the Payments tab, so it was not recorded again. If they paid you, close this window '
+    + 'and record it in a new one.',
 } as const;
 
 const isNotSetUp = (e: unknown) => e instanceof NotSetUpError || (e instanceof Error && e.name === 'NotSetUpError');
@@ -54,6 +58,11 @@ export async function POST(req: NextRequest) {
     ));
     const sentId = typeof body.id === 'string' && UUID_RE.test(body.id) ? body.id : null;
     const id = sentId ?? randomUUID();
+    // A removed payment is never recorded again (a new id cannot be one). Before the file was run: 503, nothing is saved.
+    const removed = async () => sentId !== null && await store.payments.removed(sentId).catch((e: unknown) => {
+      throw isNotSetUp(e) ? new HttpError(503, S.notReady) : e;
+    });
+    if (await removed()) throw new HttpError(410, S.removed);
     if (account.status !== 'approved' && account.status !== 'suspended') {
       // The first press was saved, its answer was lost, and the account's status changed before this press: the payment of
       // the first press is answered as saved. Else field account_id: the window reloads, so the page behind shows the
@@ -77,6 +86,12 @@ export async function POST(req: NextRequest) {
       if (saved === undefined) throw new Error('payment record: the payment could not be read after the insert failed');
       if (saved === null || saved.account_id !== account.id || saved.receipt_path !== null) throw e;
       payment = asPayment(saved);
+    }
+    // Removed while this press was on its way: route 29 keeps the id before it deletes the row, so an insert that came
+    // after that delete is found here and removed again; the payment is never saved twice nor brought back.
+    if (await removed()) {
+      await store.payments.removeRecorded(id);
+      throw new HttpError(410, S.removed);
     }
     return json({ payment }, 201);
   } catch (e) {

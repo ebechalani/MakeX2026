@@ -532,19 +532,56 @@ describe('supabase store: payments received outside the portal (payments-recorde
     assert.equal(rec?.receipt_type, null);
     assert.equal((await store.payments.list())[0].receipt_type, null);
   });
-  test('removeRecorded: one DELETE for this id and an empty receipt path only; reports whether a row matched; a malformed id is never sent', async () => {
+  test('removeRecorded: finds the recorded payment, keeps its id, then one DELETE for this id and an empty receipt path only; reports whether a row matched; a malformed id is never sent (W8-1)', async () => {
+    let found: unknown = { id: ACC };
     let rows: unknown[] = [{ id: ACC }];
-    const { store, calls } = fake((c) => (c.method === 'DELETE' ? json(rows) : undefined));
+    let kept: Response | undefined;
+    const { store, calls } = fake((c) => {
+      if (c.path === '/rest/v1/reg_payments' && c.method === 'GET') return json(found);
+      if (c.path === '/rest/v1/reg_removed_payments' && c.method === 'POST') return kept ?? new Response(null, { status: 201 });
+      return c.method === 'DELETE' ? json(rows) : undefined;
+    });
     assert.equal(await store.payments.removeRecorded(ACC), true);
-    assert.equal(calls[0].path, '/rest/v1/reg_payments');
-    assert.equal(calls[0].params.get('id'), `eq.${ACC}`);
-    assert.equal(calls[0].params.get('receipt_path'), 'is.null');
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`),
+      ['GET /rest/v1/reg_payments', 'POST /rest/v1/reg_removed_payments', 'DELETE /rest/v1/reg_payments'], 'the id is kept before the row goes');
+    for (const c of [calls[0], calls[2]]) {
+      assert.equal(c.params.get('id'), `eq.${ACC}`);
+      assert.equal(c.params.get('receipt_path'), 'is.null', 'a payment a school sent is never removed');
+      assert.equal(c.params.get('select'), 'id');
+    }
+    assert.deepEqual(calls[1].body, { id: ACC }, 'the id alone');
     // the deleted rows come back (without them PostgREST answers 204 and every removal would read as "not found")
-    assert.equal(calls[0].params.get('select'), 'id');
-    assert.match(calls[0].headers.get('prefer') ?? '', /return=representation/);
+    assert.match(calls[2].headers.get('prefer') ?? '', /return=representation/);
+    // kept already (a removal tried before): the row still goes
+    kept = json({ code: '23505', message: 'duplicate key value violates unique constraint "reg_removed_payments_pkey"', details: 'x', hint: null }, 409);
+    assert.equal(await store.payments.removeRecorded(ACC), true);
+    assert.equal(calls.length, 6);
+    // the id cannot be kept (another error): nothing is deleted
+    kept = json({ code: '42501', message: 'permission denied for table reg_removed_payments', details: 'x', hint: null }, 403);
+    await assert.rejects(store.payments.removeRecorded(ACC), /payment remove: permission denied/);
+    assert.equal(calls.length, 8);
+    kept = undefined;
     rows = [];
-    assert.equal(await store.payments.removeRecorded(ACC), false);
+    assert.equal(await store.payments.removeRecorded(ACC), false, 'deleted meanwhile');
+    found = null;
+    const before = calls.length;
+    assert.equal(await store.payments.removeRecorded(ACC), false, 'none to remove: nothing is kept');
+    assert.equal(calls.length, before + 1);
     assert.equal(await store.payments.removeRecorded('abc'), false);
+    assert.equal(calls.length, before + 1);
+  });
+  test('removed: one read of reg_removed_payments by id; a malformed id is never sent; before the file was run, NotSetUpError (W8-1)', async () => {
+    let answer: Response = json({ id: ACC });
+    const { store, calls } = fake(() => answer);
+    assert.equal(await store.payments.removed(ACC), true);
+    assert.equal(calls[0].method, 'GET');
+    assert.equal(calls[0].path, '/rest/v1/reg_removed_payments');
+    assert.equal(calls[0].params.get('id'), `eq.${ACC}`);
+    answer = json(null);
+    assert.equal(await store.payments.removed(ACC), false);
+    assert.equal(await store.payments.removed('abc'), false);
     assert.equal(calls.length, 2);
+    answer = json({ code: 'PGRST205', message: "Could not find the table 'public.reg_removed_payments' in the schema cache", details: null, hint: null }, 404);
+    assert.ok(await store.payments.removed(ACC).catch((e: unknown) => e) instanceof NotSetUpError);
   });
 });

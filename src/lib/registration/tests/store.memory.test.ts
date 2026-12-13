@@ -237,5 +237,7 @@ describe('memory store: payments received outside the portal (payments-recorded.
       receipt_path: `${a.id}/${id}/${randomUUID()}.pdf`, receipt_type: 'application/pdf' }, T0);
     assert.equal((await store.payments.review(p.id, 'verified', null, T0))?.status, 'verified');
     assert.equal(await store.payments.removeRecorded(p.id), false);
+    // reg_removed_payments comes with the same file (W8-1)
+    await assert.rejects(store.payments.removed(randomUUID()), NotSetUpError);
   });
 });

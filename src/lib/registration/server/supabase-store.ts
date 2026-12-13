@@ -449,9 +449,23 @@ export function supabaseStore(db: SupabaseClient): Store {
       },
       async removeRecorded(id) {
         if (!isUuid(id)) return false;
+        const { data: found, error: findError } = await db.from('reg_payments').select('id').eq('id', id).is('receipt_path', null)
+          .maybeSingle();
+        check(findError, 'payment remove');
+        if (!found) return false;
+        // Its id is kept first: a press of the record window that reaches the database after the row is deleted finds it
+        // (route 28 looks again after its insert), so the payment never comes back. Kept already: a removal tried before.
+        const { error: keepError } = await db.from('reg_removed_payments').insert({ id });
+        if (keepError?.code !== '23505') check(keepError, 'payment remove');
         const { data, error } = await db.from('reg_payments').delete().eq('id', id).is('receipt_path', null).select('id');
         check(error, 'payment remove');
         return (data ?? []).length > 0;
+      },
+      async removed(id) {
+        if (!isUuid(id)) return false;
+        const { data, error } = await db.from('reg_removed_payments').select('id').eq('id', id).maybeSingle();
+        check(error, 'payment removed');
+        return data !== null;
       },
     },
 

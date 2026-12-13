@@ -2033,6 +2033,8 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
   const RECORDED = { error: 'You recorded this payment: it counts as verified. If it was a mistake, remove it.' };
   const NOT_RECORDED = { error: 'Only a payment you recorded can be removed. Reject a payment that a school or club sent, with a note.' };
   const NOT_FOUND = { error: 'This payment was not found.' };
+  const REMOVED = { error: 'This payment was removed in the Payments tab, so it was not recorded again. If they paid you, close this window '
+    + 'and record it in a new one.' };
   const PAYMENT_KEYS = ['account_id', 'amount_cents', 'created_at', 'id', 'method', 'paid_on', 'receipt_type', 'reference', 'review_note',
     'reviewed_at', 'status'];
 
@@ -2270,6 +2272,51 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     }
   });
 
+  test('a removed payment is never recorded again: its id answers 410, also when the press reached the database during the removal (eighth review, W8-1)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const id = randomUUID();
+    const p = await recorded(admin, s.id, { id, amount: '25.00' });
+    assert.equal(p.id, id);
+    assert.equal((await removeRecorded(admin, id)).status, 200);
+    // a press still on its way, or a window opened before the removal, sends that id again
+    for (const amount of ['20.00', '25.00']) {
+      const again = await recordPayment(admin, recordBody(s.id, { id, amount }));
+      assert.equal(again.status, 410, amount);
+      assert.deepEqual(await bodyOf(again), REMOVED);
+    }
+    assert.deepEqual(await demo().payments.list(), []);
+    // route 29 ran between the check of this press and its insert: the insert came after the delete
+    const q = await recorded(admin, s.id, { amount: '25.00' });
+    const store = demo();
+    const { removed, record } = store.payments;
+    const looked: boolean[] = [];
+    store.payments.removed = async (x) => {
+      const answer = looked.length === 0 ? false : await removed.call(store.payments, x);
+      looked.push(answer);
+      return answer;
+    };
+    store.payments.record = async (row, now) => {
+      assert.equal(await store.payments.removeRecorded(row.id), true, 'route 29 removes the first press');
+      return record.call(store.payments, row, now);
+    };
+    try {
+      const raced = await recordPayment(admin, recordBody(s.id, { id: q.id, amount: '20.00' }));
+      assert.equal(raced.status, 410);
+      assert.deepEqual(await bodyOf(raced), REMOVED);
+    } finally {
+      store.payments.removed = removed;
+      store.payments.record = record;
+    }
+    assert.deepEqual(looked, [false, true], 'looked before and after the insert');
+    assert.deepEqual(await demo().payments.list(), [], 'not brought back');
+    assert.equal(await demo().payments.removed(q.id), true);
+    // a new id is recorded as usual, and the club's fees count it once
+    const fresh = await recorded(admin, s.id, { amount: '20.00' });
+    assert.deepEqual((await demo().payments.list()).map((x) => x.id), [fresh.id]);
+    assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 2000);
+  });
+
   test('a record that was saved but whose answer was lost → 201 once; one that was not saved → 500 and nothing stored', async () => {
     const admin = await adminCookie();
     const s = await approvedSchool(admin);
@@ -2300,10 +2347,12 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     resetDemoStore({ recordedPayments: false });
     const admin = await adminCookie();
     const s = await approvedSchool(admin);
-    const { value: res, logged } = await quietly(() => recordPayment(admin, recordBody(s.id)));
-    assert.equal(res.status, 503);
-    assert.deepEqual(await bodyOf(res), { error: NOT_READY });
-    assert.deepEqual(logged, [`[registration] ${NOT_READY}`]);
+    for (const over of [{}, { id: randomUUID() }]) { // with the id of the window: the table of removed payments is missing too
+      const { value: res, logged } = await quietly(() => recordPayment(admin, recordBody(s.id, over)));
+      assert.equal(res.status, 503);
+      assert.deepEqual(await bodyOf(res), { error: NOT_READY });
+      assert.deepEqual(logged, [`[registration] ${NOT_READY}`]);
+    }
     assert.deepEqual(await demo().payments.list(), []);
     const theirs = await sent(s.cookie);
     assert.equal((await review(admin, theirs.id, { status: 'verified', note: '' })).status, 200);

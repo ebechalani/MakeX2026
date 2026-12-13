@@ -386,6 +386,23 @@ export function storeContract(name: string, make: () => Store): void {
       assert.equal(await store.payments.removeRecorded(recorded.id), false);
       assert.deepEqual((await store.payments.list()).map((x) => x.id), [school.id]);
     });
+    test('removeRecorded keeps the id of the payment it removes: removed is true for that id only (eighth review, W8-1)', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      const school = await store.payments.insert(paymentRow(a.id), at(1));
+      const recorded = await store.payments.record({ id: randomUUID(), account_id: a.id, method: 'cash', amount_cents: 2500,
+        paid_on: '2026-12-11', reference: '' }, at(2));
+      assert.equal(await store.payments.removed(recorded.id), false, 'recorded, not removed');
+      assert.equal(await store.payments.removeRecorded(school.id), false);
+      assert.equal(await store.payments.removed(school.id), false, 'a payment the club sent is never removed, nor kept');
+      assert.equal(await store.payments.removeRecorded(randomUUID()), false);
+      assert.equal(await store.payments.removeRecorded(recorded.id), true);
+      assert.equal(await store.payments.removed(recorded.id), true);
+      assert.equal(await store.payments.removed(randomUUID()), false);
+      assert.equal(await store.payments.removed('not-a-uuid'), false);
+      assert.equal(await store.payments.removeRecorded(recorded.id), false, 'gone');
+      assert.equal(await store.payments.removed(recorded.id), true, 'still kept');
+    });
   });
 
   describe(`${name}: writes ignore extra keys (D17)`, () => {

@@ -103,6 +103,7 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
   const files = new Map<string, { bytes: Buffer; type: ReceiptType }>();
   const links = new Map<string, { path: string; expires: number }>();
   const simUse = new Map<string, SimUseRow>();                       // key: student (or class and account), game, day
+  const removedIds = new Set<string>();                              // reg_removed_payments: the payments the organiser removed
   const classCodesOn = options.classCodes !== false;
   const recordedOn = options.recordedPayments !== false;
   let settings: Settings | null = null;
@@ -552,8 +553,13 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
       async removeRecorded(id) {
         const r = payments.get(id);
         if (!r || r.receipt_path !== null) return false;
+        removedIds.add(id); // reg_removed_payments, before the row goes
         payments.delete(id);
         return true;
+      },
+      async removed(id) {
+        if (!recordedOn) throw new NotSetUpError('payment removed: relation "public.reg_removed_payments" does not exist');
+        return removedIds.has(id);
       },
     },
 

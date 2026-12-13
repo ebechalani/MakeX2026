@@ -184,12 +184,29 @@ describe('the simulator SQL file (simulator sign-up, design 6.1)', () => {
 describe('the recorded payments SQL file (payments received outside the portal)', () => {
   const sql = readFileSync(join(ROOT, 'supabase', 'payments-recorded.sql'), 'utf8');
   const code = sql.split('\n').filter((line) => !line.trim().startsWith('--')).join('\n');
-  test('no function, view, trigger, policy, grant, SECURITY DEFINER or RLS change; no row is written', () => {
+  // The lock of the table of removed payments, checked on its own below.
+  const LOCK = /^(?:ALTER TABLE public\.reg_removed_payments ENABLE ROW LEVEL SECURITY|REVOKE [^;]*|GRANT [^;]*);$/gm;
+  test('no function, view, trigger, policy, SECURITY DEFINER or publication; no other grant or RLS change; no row is written', () => {
+    const rest = code.replace(LOCK, '');
     for (const word of [/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i, /CREATE\s+(OR\s+REPLACE\s+)?VIEW/i, /CREATE\s+(OR\s+REPLACE\s+)?(CONSTRAINT\s+)?TRIGGER/i,
-      /CREATE\s+POLICY/i, /SECURITY\s+DEFINER/i, /\bGRANT\b/i, /ROW LEVEL SECURITY/i, /\bINSERT\b/i, /\bUPDATE\b/i, /\bDELETE\b/i, /\bDROP\s+TABLE\b/i,
-      /\bDROP\s+COLUMN\b/i, /PUBLICATION/i]) {
-      assert.doesNotMatch(code, word);
+      /CREATE\s+POLICY/i, /SECURITY\s+DEFINER/i, /\bGRANT\b/i, /\bREVOKE\b/i, /ROW LEVEL SECURITY/i, /\bINSERT\b/i, /\bUPDATE\b/i, /\bDELETE\b/i,
+      /\bDROP\s+TABLE\b/i, /\bDROP\s+COLUMN\b/i, /PUBLICATION/i]) {
+      assert.doesNotMatch(rest, word);
     }
+  });
+  test('the table of removed payments keeps an id and a time only, locked like the others: the server only adds and reads (W8-1)', () => {
+    const table = /CREATE TABLE IF NOT EXISTS public\.reg_removed_payments \(([\s\S]*?)\n\);/.exec(code);
+    assert.ok(table, 'the CREATE TABLE of reg_removed_payments');
+    assert.deepEqual(table[1].split('\n').map((l) => l.trim()).filter(Boolean).map((l) => l.split(/\s+/)[0]), ['id', 'removed_at']);
+    assert.match(table[1], /^\s*id\s+uuid\s+PRIMARY KEY,$/m, 'one row per id: kept twice is refused (23505), never a second row');
+    assert.deepEqual(code.match(LOCK), [
+      'ALTER TABLE public.reg_removed_payments ENABLE ROW LEVEL SECURITY;',
+      'REVOKE ALL ON TABLE public.reg_removed_payments FROM anon, authenticated, service_role;',
+      'GRANT SELECT, INSERT ON TABLE public.reg_removed_payments TO service_role;',
+    ]);
+    // the ready row reads the lock of both tables
+    assert.match(code, /bool_and\(relrowsecurity\) FROM pg_class\s+WHERE oid IN \('public\.reg_payments'::regclass, 'public\.reg_removed_payments'::regclass\)\) AS payments_locked/);
+    assert.match(code, /tablename IN \('reg_payments', 'reg_removed_payments'\)\) AS payments_policies/);
   });
   test('only the two receipt columns become optional, with the guard that a payment without a receipt is verified', () => {
     assert.deepEqual(code.match(/DROP NOT NULL/g)?.length, 2);
@@ -208,7 +225,8 @@ describe('the recorded payments SQL file (payments received outside the portal)'
     ]);
     const begin = code.indexOf('BEGIN;');
     const commit = code.indexOf('COMMIT;');
-    for (const change of [/ALTER COLUMN receipt_path/, /ALTER COLUMN receipt_type/, /DROP CONSTRAINT/, /ADD CONSTRAINT/]) {
+    for (const change of [/ALTER COLUMN receipt_path/, /ALTER COLUMN receipt_type/, /DROP CONSTRAINT/, /ADD CONSTRAINT/,
+      /CREATE TABLE IF NOT EXISTS public\.reg_removed_payments/, /ENABLE ROW LEVEL SECURITY/, /^REVOKE /m, /^GRANT /m]) {
       const at = code.search(change);
       assert.ok(at > begin && at < commit, String(change));
     }

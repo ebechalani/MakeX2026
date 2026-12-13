@@ -50,16 +50,19 @@ const TRANSFERS: readonly PaymentMethod[] = ['bank_transfer', 'omt', 'whish'];
  * The same receipt sent again is one sum of money, from the first time it was sent: the same amount and method, and the
  * same number on the same date (with no number, the same reference); or the same number of 5 digits or more when one of
  * them is dated the day it was sent, for the form starts on today; and a copy of a copy, so that the groups do not depend
- * on the order of the list. Each recorded payment answers one receipt only, the
- * oldest receipt first, looked for in this order, so that a payment goes to the receipt it fits best whatever the order
- * in which they were recorded:
- * 1. a payment whose note holds the receipt's number (sameTransferNumber): the transfer number noted when it was recorded;
- * 2. a copy: a payment recorded before the receipt was last sent, with its amount and its method or the date of one of
- *    its copies (both forms start on today, so a copy often has another date), by the same method first;
- * 3. that money paid another way: a payment recorded after the receipt was first sent, of exactly its amount, by the same
- *    method first (a photo rejected, then the money it shows recorded once received);
- * 4. else the oldest payments recorded after it that add up to its amount or more (in whichever order the cash was
- *    recorded and the receipt rejected, and also after "Change decision").
+ * on the order of the list. Each recorded payment answers one receipt only. How closely a payment fits a receipt, the
+ * closest first:
+ * 1. its note holds the receipt's number (sameTransferNumber): the transfer number noted when it was recorded;
+ * 2. a copy, recorded before the receipt was last sent, with its amount: by its method and the date of one of its copies,
+ *    then by its method, then by that date (both forms start on today, so a copy often has another date);
+ * 3. that money paid another way, recorded after the receipt was first sent, of exactly its amount: by its method, then
+ *    by any method (a photo rejected, then the money it shows recorded once received).
+ * Fit by fit, from the closest, each receipt still open takes a payment that fits it that closely or more, the oldest
+ * receipt first: a free one, or one that another receipt holds if that receipt can take another one instead (augmenting
+ * paths). So as many receipts as possible are answered, whatever the order in which the payments were recorded or the
+ * receipts sent, and a receipt once answered stays answered.
+ * 4. Then each receipt still open takes the oldest payments left, recorded after it, that add up to its amount or more (in
+ *    whichever order the cash was recorded and the receipt rejected, and also after "Change decision").
  * A payment noted with another number of the same kind of transfer (bank, OMT or Whish: otherTransferNumber) is another
  * transfer: never a copy, and never that money when it was paid before the receipt was first sent. A smaller recorded
  * payment, such as the simulator fee next to a rejected receipt for the students, leaves it.
@@ -96,41 +99,45 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
     groups.push({ receipt: copies[0], copies, first: copies[0].created_at, last: copies[copies.length - 1].created_at, open: true });
   }
   groups.sort((a, b) => a.first.localeCompare(b.first) || a.receipt.id.localeCompare(b.receipt.id));
-  const unused = payments.filter((q) => q.receipt_type === null)
+  const recorded = payments.filter((q) => q.receipt_type === null)
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-  const answer = (g: Group, used: Payment[]) => {
-    for (const q of used) unused.splice(unused.indexOf(q), 1);
-    g.open = false;
-  };
-  const pass = (find: (g: Group) => Payment[] | null) => {
-    for (const g of groups) {
-      const used = g.open ? find(g) : null;
-      if (used) answer(g, used);
-    }
-  };
   // Recorded after the receipt was first sent, and not another transfer paid before that day.
   const paidAnotherWay = (q: Payment, g: Group) => q.created_at > g.first
     && !(otherTransfer(q, g.receipt) && q.paid_on < sentDay(g.first));
-  pass((g) => {
-    const noted = unused.find((q) => sameTransferNumber(q.reference, g.receipt.reference));
-    return noted ? [noted] : null;
-  });
-  for (const sameMethod of [true, false]) {
-    pass((g) => {
-      const copy = unused.find((q) => q.created_at < g.last && q.amount_cents === g.receipt.amount_cents
-        && (q.method === g.receipt.method || (!sameMethod && g.copies.some((c) => c.paid_on === q.paid_on)))
-        && !otherTransfer(q, g.receipt));
-      return copy ? [copy] : null;
-    });
+  // How closely a payment fits a receipt: 1 its number; 2 to 4 a copy by method and date, method, date; 5 and 6 that money
+  // by its method, by any method; 0 not at all.
+  const fit = (g: Group, q: Payment): number => {
+    if (sameTransferNumber(q.reference, g.receipt.reference)) return 1;
+    if (q.amount_cents !== g.receipt.amount_cents) return 0;
+    const method = q.method === g.receipt.method;
+    const date = g.copies.some((c) => c.paid_on === q.paid_on);
+    if (q.created_at < g.last && !otherTransfer(q, g.receipt) && (method || date)) return method && date ? 2 : method ? 3 : 4;
+    if (paidAnotherWay(q, g)) return method ? 5 : 6;
+    return 0;
+  };
+  const holder = new Map<Payment, Group>();
+  // The payment that fits the receipt by this step or a closer one: a free one, or one whose receipt can take another
+  // (augmenting path); the closest fit first, then the oldest payment.
+  const take = (g: Group, step: number, tried: Set<Payment>): boolean => {
+    const fits = recorded.map((q) => ({ q, f: fit(g, q) })).filter((x) => x.f > 0 && x.f <= step).sort((a, b) => a.f - b.f);
+    for (const { q } of fits) {
+      if (tried.has(q)) continue;
+      tried.add(q);
+      const other = holder.get(q);
+      if (other === undefined || take(other, step, tried)) {
+        holder.set(q, g);
+        g.open = false;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let step = 1; step <= 6; step++) {
+    for (const g of groups) if (g.open) take(g, step, new Set());
   }
-  for (const sameMethod of [true, false]) {
-    pass((g) => {
-      const exact = unused.find((q) => paidAnotherWay(q, g) && q.amount_cents === g.receipt.amount_cents
-        && (!sameMethod || q.method === g.receipt.method));
-      return exact ? [exact] : null;
-    });
-  }
-  pass((g) => {
+  const unused = recorded.filter((q) => !holder.has(q));
+  for (const g of groups) {
+    if (!g.open) continue;
     const used: Payment[] = [];
     let sum = 0;
     for (const q of unused) {
@@ -140,8 +147,10 @@ export function unansweredRejections(payments: Payment[], statement: Statement |
         sum += q.amount_cents;
       }
     }
-    return sum >= g.receipt.amount_cents ? used : null;
-  });
+    if (sum < g.receipt.amount_cents) continue;
+    for (const q of used) unused.splice(unused.indexOf(q), 1);
+    g.open = false;
+  }
   return waiting.filter((p) => groups.some((g) => g.open && g.copies.includes(p)));
 }
 

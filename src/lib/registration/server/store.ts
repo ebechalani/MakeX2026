@@ -94,10 +94,13 @@ export interface Store {
     insert(row: NewPayment, now: Date): Promise<Payment>;               // always 'pending'
     review(id: string, status: Exclude<PaymentStatus, 'pending'>, note: string | null, now: Date): Promise<Payment | null>;
     // Recorded by the organiser (supabase/payments-recorded.sql): no receipt, 'verified' with reviewed_at = now, no note.
-    // Before that file, NotSetUpError (the receipt columns are NOT NULL). removeRecorded deletes only a payment without a
-    // receipt: false when there is none with this id.
+    // Before that file, NotSetUpError (the receipt columns are NOT NULL, and reg_removed_payments is missing).
+    // removeRecorded deletes only a payment without a receipt (false when there is none with this id), after keeping its
+    // id in reg_removed_payments; removed says whether a payment with this id was removed, so that it is never recorded
+    // again.
     record(row: RecordedPayment, now: Date): Promise<Payment>;
     removeRecorded(id: string): Promise<boolean>;
+    removed(id: string): Promise<boolean>;
   };
   receipts: ReceiptStore;
 }

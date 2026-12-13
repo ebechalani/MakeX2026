@@ -312,9 +312,9 @@ const YEAR = /^(19|20)[0-9]{2}$/;
 
 /**
  * The numbers of 5 digits or more that a reference holds, without its dates and amounts (withoutDatesAndAmounts). A number
- * may be typed in groups of 2 to 4 digits joined by one space or dash ("OMT 012 3456", "123-456-7890"); a longer group, a
- * single digit and a year stand alone, so that "OMT 0123456 2 students" holds 0123456 and "MakeX 2026, team 3" or
- * "2026-12-13" holds none.
+ * may be typed in groups of 2 to 4 digits joined by one space or dash ("OMT 012 3456", "123-456-7890"), and may start with
+ * a single digit ("+961 3 123 456" holds 3123456); a longer group, a single digit after a group, and a year stand alone, so
+ * that "OMT 0123456 2 students" holds 0123456 and "MakeX 2026, team 3" or "2026-12-13" holds none.
  */
 export function referenceNumbers(reference: string): string[] {
   const text = withoutDatesAndAmounts(reference);
