@@ -585,4 +585,25 @@ describe('supabase store: payments received outside the portal (payments-recorde
     answer = json({ code: 'PGRST205', message: "Could not find the table 'public.reg_removed_payments' in the schema cache", details: null, hint: null }, 404);
     assert.ok(await store.payments.removed(ACC).catch((e: unknown) => e) instanceof NotSetUpError);
   });
+  test('removedAmong: the removed ids of a list, read 100 at a time; malformed ids never sent; NotSetUpError before the file (tenth review, S10-1)', async () => {
+    const ids = Array.from({ length: 205 }, (_, k) => `00000000-0000-4000-8000-${String(k).padStart(12, '0')}`);
+    let failWith: Response | undefined;
+    const { store, calls } = fake((c) => {
+      if (failWith) return failWith;
+      const asked = /^in\.\((.*)\)$/.exec(c.params.get('id') ?? '')?.[1].split(',') ?? [];
+      return json(asked.filter((id) => id.endsWith('7')).map((id) => ({ id }))); // an array, as PostgREST answers
+    });
+    assert.deepEqual(await store.payments.removedAmong([]), []);
+    assert.deepEqual(await store.payments.removedAmong(['abc', 'not-a-uuid']), []);
+    assert.equal(calls.length, 0, 'nothing to ask');
+    const got = await store.payments.removedAmong([...ids, ids[7], 'abc']);
+    assert.deepEqual(got, ids.filter((id) => id.endsWith('7')));
+    assert.deepEqual(calls.map((c) => [c.method, c.path, c.params.get('select')]), Array(3).fill(['GET', '/rest/v1/reg_removed_payments', 'id']));
+    assert.deepEqual(calls.map((c) => c.params.get('id')?.split(',').length), [100, 100, 5], 'each id once, 100 at a time');
+    failWith = json({ code: '42P01', message: 'relation "public.reg_removed_payments" does not exist', details: null, hint: null }, 404);
+    assert.ok(await store.payments.removedAmong([ACC]).catch((e: unknown) => e) instanceof NotSetUpError);
+    failWith = json({ code: '57014', message: 'canceling statement due to statement timeout', details: null, hint: null }, 500);
+    const other = await store.payments.removedAmong([ACC]).catch((e: unknown) => e);
+    assert.ok(other instanceof Error && !(other instanceof NotSetUpError));
+  });
 });

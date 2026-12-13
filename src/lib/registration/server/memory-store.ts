@@ -561,6 +561,10 @@ export function memoryStore(options: MemoryStoreOptions = {}): MemoryStore {
         if (!recordedOn) throw new NotSetUpError('payment removed: relation "public.reg_removed_payments" does not exist');
         return removedIds.has(id);
       },
+      async removedAmong(ids) {
+        if (!recordedOn) throw new NotSetUpError('payments removed: relation "public.reg_removed_payments" does not exist');
+        return [...new Set(ids)].filter((id) => removedIds.has(id));
+      },
     },
 
     receipts: {

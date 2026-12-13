@@ -2379,6 +2379,69 @@ describe('20. payments received outside the portal: "Record a payment" (route 28
     assert.deepEqual((await demo().payments.list()).map((x) => x.id), [kept.id]);
   });
 
+  test('a removed payment that a failed press brought back is removed again by the next page that lists it, with no press after (tenth review, S10-1)', async () => {
+    const admin = await adminCookie();
+    const s = await approvedSchool(admin);
+    const store = demo();
+    const { removed, record, removedAmong } = store.payments;
+    const asked: string[][] = [];
+    store.payments.removedAmong = async (ids) => {
+      asked.push(ids);
+      return removedAmong.call(store.payments, ids);
+    };
+    try {
+      const theirs = await sent(s.cookie);
+      await overview(admin);
+      await dashboard(s.cookie);
+      assert.deepEqual(asked, [], 'no recorded payment: nothing to read');
+      for (const page of ['the organiser', 'the club'] as const) {
+        const q = await recorded(admin, s.id, { amount: '25.00' });
+        // the press passed its first look before route 29 kept the id and deleted the row, inserted it again, and its
+        // second look failed (500): the window reloads the page, and the organiser closes it, so no press sends this id again
+        let looked = 0;
+        store.payments.removed = async (x) => {
+          if (looked++ === 0) return false;
+          throw new Error('payment removed: timeout');
+        };
+        store.payments.record = async (row, now) => {
+          assert.equal(await store.payments.removeRecorded(row.id), true, 'route 29 removes the first press');
+          return record.call(store.payments, row, now);
+        };
+        try {
+          const { value: failed } = await quietly(() => recordPayment(admin, recordBody(s.id, { id: q.id, amount: '25.00' })));
+          assert.equal(failed.status, 500, page);
+        } finally {
+          store.payments.removed = removed;
+          store.payments.record = record;
+        }
+        assert.deepEqual((await demo().payments.list()).map((x) => x.id).sort(), [q.id, theirs.id].sort(), `${page}: the row came back`);
+        asked.length = 0;
+        if (page === 'the organiser') {
+          const o = await overview(admin);
+          assert.deepEqual(o.payments.map((x) => x.id), [theirs.id], 'not listed');
+          assert.equal(o.schools.find((r) => r.account.id === s.id)?.statement.verified_cents, 0, 'not counted');
+          assert.equal(o.totals.verified_cents, 0);
+        } else {
+          const d = await dashboard(s.cookie);
+          assert.deepEqual(d.payments.map((x) => x.id), [theirs.id], 'not listed');
+          assert.deepEqual([d.statement?.verified_cents, d.statement?.pending_cents], [0, 12050], 'not counted');
+        }
+        assert.deepEqual(asked, [[q.id]], 'one read, of the recorded payments only');
+        assert.deepEqual((await demo().payments.list()).map((x) => x.id), [theirs.id], `${page}: removed again`);
+        assert.equal(await demo().payments.removed(q.id), true, `${page}: still kept`);
+        assert.equal((await recordPayment(admin, recordBody(s.id, { id: q.id, amount: '25.00' }))).status, 410, `${page}: never again`);
+      }
+      // a payment recorded as usual stays listed and counted
+      const fresh = await recorded(admin, s.id, { amount: '20.00' });
+      const o = await overview(admin);
+      assert.deepEqual(o.payments.map((x) => x.id).sort(), [fresh.id, theirs.id].sort());
+      assert.equal(o.totals.verified_cents, 2000);
+      assert.equal((await dashboard(s.cookie)).statement?.verified_cents, 2000);
+    } finally {
+      store.payments.removedAmong = removedAmong;
+    }
+  });
+
   test('a record that was saved but whose answer was lost → 201 once; one that was not saved → 500 and nothing stored', async () => {
     const admin = await adminCookie();
     const s = await approvedSchool(admin);

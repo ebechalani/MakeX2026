@@ -21,9 +21,9 @@ import { UUID_RE, validatePaymentFields } from '@/lib/registration/validate';
 // status changed in between. An id that is not a UUID is ignored (a new one is made); the id of any other payment answers
 // 409 and changes nothing; the id of a payment removed in the Payments tab (route 29 keeps it) answers 410 and is never
 // saved again, also when this press reached the database while it was being removed (and a row that an earlier press
-// brought back before it failed is removed again). Only these six fields are read
-// (D17). A database where supabase/payments-recorded.sql was not run answers 503 with the file to run; the rest of the
-// portal works as before.
+// brought back before it failed is removed again: by the next press with this id, else when a page lists the payments,
+// views.ts). Only these six fields are read (D17). A database where supabase/payments-recorded.sql was not run answers
+// 503 with the file to run; the rest of the portal works as before.
 
 const S = {
   account: 'Choose the school or club.',
@@ -94,7 +94,8 @@ export async function POST(req: NextRequest) {
       payment = asPayment(saved);
     }
     // Removed while this press was on its way: route 29 keeps the id before it deletes the row, so an insert that came
-    // after that delete is found here and removed again; the payment is never saved twice nor brought back.
+    // after that delete is found here and removed again; the payment is never saved twice. If this look fails (500), the
+    // row stays until the next press with this id or the next page that lists the payments removes it (views.ts).
     if (await removed()) {
       await store.payments.removeRecorded(id);
       throw new HttpError(410, S.removed);

@@ -403,6 +403,19 @@ export function storeContract(name: string, make: () => Store): void {
       assert.equal(await store.payments.removeRecorded(recorded.id), false, 'gone');
       assert.equal(await store.payments.removed(recorded.id), true, 'still kept');
     });
+    test('removedAmong gives the removed ids of a list, each once (tenth review, S10-1)', async () => {
+      const store = make();
+      const { a } = await setup(store);
+      const school = await store.payments.insert(paymentRow(a.id), at(1));
+      const kept = await store.payments.record({ id: randomUUID(), account_id: a.id, method: 'cash', amount_cents: 2000,
+        paid_on: '2026-12-11', reference: '' }, at(2));
+      const gone = await store.payments.record({ id: randomUUID(), account_id: a.id, method: 'cash', amount_cents: 2500,
+        paid_on: '2026-12-11', reference: '' }, at(3));
+      assert.deepEqual(await store.payments.removedAmong([]), []);
+      assert.deepEqual(await store.payments.removedAmong([school.id, kept.id, gone.id]), []);
+      assert.equal(await store.payments.removeRecorded(gone.id), true);
+      assert.deepEqual(await store.payments.removedAmong([school.id, kept.id, gone.id, gone.id, randomUUID(), 'not-a-uuid']), [gone.id]);
+    });
   });
 
   describe(`${name}: writes ignore extra keys (D17)`, () => {

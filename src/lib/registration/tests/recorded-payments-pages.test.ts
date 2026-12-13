@@ -267,7 +267,7 @@ describe('recorded payments: the "Record a payment" window', () => {
     // a lost answer (recordAnswer) says that pressing again is safe and reloads the totals behind and above; the notice
     // still says when this payment paid the fee (savedNotice); a failed reload sends no WhatsApp text with old totals
     assert.match(code, /setFormError\(lost \? `\$\{answer\.error\} Pressing the button again never records the payment twice\.` : answer\.error\)/);
-    assert.match(code, /if \(lost \|\| answer\.reload\) void reload\(\);/);
+    assert.match(code, /if \(lost \|\| answer\.reload \|\| answer\.removed\) void reload\(\);/); // and after a 410 (tenth review, S10-2)
     assert.match(code, /const \[feeLeftAtOpen\] = useState\(feeLeft\);/);
     assert.match(code, /const row = fresh\?\.schools\.find/);
   });
@@ -936,11 +936,76 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     assert.deepEqual(open(both), [], 'the cash of the 2nd answers USD 50; the 6th and 7th add up to USD 100');
   });
 
-  test('cheapestAssignment: the cheapest of all the ways, checked one by one on small tables (costs compared number by number)', () => {
+  test('as closely: the copy of a payment before money paid another way, then the older receipt; each rule of the order checked (tenth review)', () => {
+    const receipt = (n: number, method: Payment['method'], paid_on: string, created_at: string, reviewed_at: string, review_note: string,
+      reference = '') => payment(n, 1, { status: 'rejected', review_note, method, reference, amount_cents: 12050, paid_on, created_at, reviewed_at });
+    const got = (n: number, method: Payment['method'], paid_on: string, created_at: string, reference = '') =>
+      recordedPayment(n, 1, { method, amount_cents: 12050, reference, paid_on, created_at });
+    // R10-1: team 1 sends a cash receipt; team 2's cash is then recorded, and team 2 still sends a photo of that cash; the
+    // organiser rejects both ("Blurred photo", "Already recorded"). Both fit the cash by its method: the photo, sent after
+    // the cash was recorded, is the copy of it, so team 1's receipt is still asked for (the same data could be the other
+    // way round, team 1's cash recorded and team 2's never paid: a receipt sent after the money was recorded is most often
+    // a copy of it).
+    const at23 = '2026-11-23T09:00:00.000Z';
+    const team1 = receipt(100, 'cash', '2026-11-20', '2026-11-20T10:00:00.000Z', at23, 'Blurred photo');
+    const team2 = receipt(102, 'cash', '2026-11-22', '2026-11-22T10:00:00.000Z', at23, 'Already recorded: paid in cash');
+    assert.deepEqual(open([team1, got(101, 'cash', '2026-11-21', '2026-11-21T12:00:00.000Z'), team2]), [team1.id], 'by its method');
+    // the same on one day: both fit by its method and date
+    const at22 = '2026-11-22T18:00:00.000Z';
+    const falcons = receipt(103, 'cash', '2026-11-21', '2026-11-21T09:00:00.000Z', at22, 'Blurred photo', 'Team Falcons');
+    const comets = receipt(105, 'cash', '2026-11-21', '2026-11-21T15:00:00.000Z', at22, 'Already recorded: paid in cash', 'Team Comets');
+    const sameDay = [falcons, got(104, 'cash', '2026-11-21', '2026-11-21T12:00:00.000Z'), comets];
+    assert.deepEqual(open(sameDay), [falcons.id], 'by its method and date');
+    // what the club sees (three students at USD 120.50): the receipt whose money was not recorded, with its note
+    const data = schoolDashboard({ cats: categories({ 'fire-fighter-8-9': 12050 }), students: [1, 2, 3].map((n) => student(n, 1, 'fire-fighter-8-9')),
+      payments: sameDay });
+    const shown = textOf(render(h(OverviewTab, { data, onAddFirst: noop, onShowPayments: noop })));
+    assert.ok(shown.includes('Your payment receipt was rejected: "Blurred photo".'), shown);
+    // as closely, and neither is a copy: the older receipt (cash receipts of the 1st, 2nd and 3rd; cash of the 3rd
+    // recorded on the 6th and the 7th: the receipt of its date, then the oldest)
+    const at5 = '2026-11-05T18:00:00.000Z';
+    const a = receipt(106, 'cash', '2026-11-01', '2026-11-01T10:00:00.000Z', at5, 'Not received');
+    const b = receipt(107, 'cash', '2026-11-02', '2026-11-03T10:00:00.000Z', at5, 'Not received');
+    const c = receipt(108, 'cash', '2026-11-03', '2026-11-05T10:00:00.000Z', at5, 'Not received');
+    assert.deepEqual(open([a, b, c, got(109, 'cash', '2026-11-03', '2026-11-06T10:00:00.000Z'),
+      got(110, 'cash', '2026-11-03', '2026-11-07T10:00:00.000Z')]), [b.id], 'the oldest of the two left');
+    // the older receipt also when the payments are copies of a third one (cash receipts of the 3rd and 9th, an OMT receipt
+    // of the 15th; OMT money of the 11th and 13th, recorded before it was sent)
+    const c3 = receipt(114, 'cash', '2026-11-03', '2026-11-03T10:00:00.000Z', at22, 'Not received');
+    const c9 = receipt(115, 'cash', '2026-11-09', '2026-11-09T10:00:00.000Z', at22, 'Not received');
+    const o15 = receipt(116, 'omt', '2026-11-15', '2026-11-15T10:00:00.000Z', at22, 'Not received');
+    assert.deepEqual(open([c3, c9, o15, got(117, 'omt', '2026-11-11', '2026-11-11T12:00:00.000Z'),
+      got(118, 'omt', '2026-11-13', '2026-11-13T12:00:00.000Z')]), [c9.id]);
+    // the number before its method and date: two OMT receipts of the 20th, one with the number noted on the payment
+    const at20 = '2026-11-20T18:00:00.000Z';
+    const plain = receipt(111, 'omt', '2026-11-20', '2026-11-20T10:00:00.000Z', at20, 'OMT not received');
+    const numbered = receipt(112, 'omt', '2026-11-20', '2026-11-20T11:00:00.000Z', at20, 'OMT not received', 'OMT 0123456');
+    assert.deepEqual(open([plain, numbered, got(113, 'omt', '2026-11-20', '2026-11-21T09:00:00.000Z', 'OMT 0123456')]), [plain.id]);
+    // one fit of 3 and one of 5 before two of 4: USD 50 in cash (the 1st), by bank (dated the 2nd, sent the 3rd) and by OMT
+    // (dated the 4th, sent the 6th); OMT money of the 2nd recorded on the 2nd, Whish money of the 4th on the 4th
+    const at6 = '2026-11-06T18:00:00.000Z';
+    const fifty = (x: Payment) => ({ ...x, amount_cents: 5000 });
+    const cash1 = fifty(receipt(119, 'cash', '2026-11-01', '2026-11-01T10:00:00.000Z', at6, 'Not received'));
+    const bank2 = fifty(receipt(120, 'bank_transfer', '2026-11-02', '2026-11-03T10:00:00.000Z', at6, 'Not received'));
+    const omt4 = fifty(receipt(121, 'omt', '2026-11-04', '2026-11-06T10:00:00.000Z', at6, 'Not received'));
+    assert.deepEqual(open([cash1, bank2, omt4, fifty(got(122, 'omt', '2026-11-02', '2026-11-02T10:00:00.000Z')),
+      fifty(got(123, 'whish', '2026-11-04', '2026-11-04T10:00:00.000Z'))]), [bank2.id]);
+    // the closer payment before the older one: a cash receipt of USD 120.50 (the 1st) and a Whish receipt of USD 50 (the
+    // 6th); OMT money of USD 120.50 recorded on the 4th, cash of USD 120.50 on the 8th. The cash answers the cash receipt;
+    // the OMT money, recorded before the Whish receipt was sent, is not its money: the Whish receipt is still asked for
+    const cashFirst = receipt(124, 'cash', '2026-11-01', '2026-11-01T10:00:00.000Z', at22, 'Not received');
+    const whish50 = { ...receipt(125, 'whish', '2026-11-06', '2026-11-06T11:00:00.000Z', at22, 'Not received'), amount_cents: 5000 };
+    assert.deepEqual(open([cashFirst, whish50, got(126, 'omt', '2026-11-03', '2026-11-04T11:00:00.000Z'),
+      got(127, 'cash', '2026-11-07', '2026-11-08T14:00:00.000Z')]), [whish50.id]);
+  });
+
+  test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {
+    // An exact generator (31 bits, its high bits read), so that the tables really vary: 1 to 5 rows, up to 3 more columns,
+    // costs of 1 to 8 numbers.
     let seed = 20261213;
     const next = (k: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed % k;
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return (seed >>> 16) % k;
     };
     const compare = (a: number[], b: number[]) => {
       for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return a[k] - b[k];
@@ -948,36 +1013,53 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     };
     const total = (cost: number[][][], columns: number[]) =>
       columns.reduce((sum, j, i) => sum.map((x, k) => x + cost[i][j][k]), cost[0][0].map(() => 0));
+    // the cheapest total of all the ways, row by row over the sets of columns taken (exact)
     const cheapest = (cost: number[][][]) => {
-      let best: number[] | null = null;
-      const taken: number[] = [];
-      const visit = (i: number) => {
-        if (i === cost.length) {
-          const t = total(cost, taken);
-          if (best === null || compare(t, best) < 0) best = t;
-          return;
+      let best = new Map<number, number[]>([[0, cost[0][0].map(() => 0)]]);
+      for (const row of cost) {
+        const after = new Map<number, number[]>();
+        for (const [taken, sum] of best) {
+          row.forEach((c, j) => {
+            if (taken & (1 << j)) return;
+            const t = sum.map((x, k) => x + c[k]);
+            const old = after.get(taken | (1 << j));
+            if (!old || compare(t, old) < 0) after.set(taken | (1 << j), t);
+          });
         }
-        for (let j = 0; j < cost[0].length; j++) {
-          if (taken.includes(j)) continue;
-          taken.push(j);
-          visit(i + 1);
-          taken.pop();
-        }
-      };
-      visit(0);
-      return best as unknown as number[];
+        best = after;
+      }
+      return [...best.values()].reduce((a, b) => (compare(b, a) < 0 ? b : a));
     };
-    for (let round = 0; round < 600; round++) {
-      const rows = 1 + next(4);
-      const columns = rows + next(3);
-      const size = 1 + next(4);
-      const span = 1 + next(5);
-      const cost = Array.from({ length: rows }, () => Array.from({ length: columns }, () =>
-        Array.from({ length: size }, () => next(span) - (round % 2))));
+    const check = (cost: number[][][], what: string) => {
       const got = cheapestAssignment(cost);
-      assert.equal(new Set(got).size, rows, `round ${round}: one column each`);
-      assert.ok(got.every((j) => j >= 0 && j < columns), `round ${round}`);
-      assert.deepEqual(total(cost, got), cheapest(cost), `round ${round}`);
+      assert.equal(new Set(got).size, cost.length, `${what}: one column each`);
+      assert.ok(got.every((j) => j >= 0 && j < cost[0].length), what);
+      assert.deepEqual(total(cost, got), cheapest(cost), what);
+    };
+    const shapes = new Set<string>();
+    for (let round = 0; round < 600; round++) {
+      const rows = 1 + next(5);
+      const columns = rows + next(4);
+      const size = 1 + next(8);
+      const span = 1 + next(5);
+      shapes.add(`${rows}x${columns}x${size}`);
+      check(Array.from({ length: rows }, () => Array.from({ length: columns }, () =>
+        Array.from({ length: size }, () => next(span) - (round % 2)))), `round ${round}`);
+    }
+    assert.ok(shapes.size >= 100, `the tables vary: ${shapes.size} shapes`);
+    // as unansweredRejections builds them: one row per receipt, one column per payment then one per receipt to stay open;
+    // a fit from 0 (none) to 5, a copy or not
+    for (let round = 0; round < 600; round++) {
+      const receipts = 1 + next(5);
+      const paid = next(6);
+      check(Array.from({ length: receipts }, (_, i) => [
+        ...Array.from({ length: paid }, (_, j) => {
+          const f = next(3) === 0 ? 0 : 1 + next(5);
+          return f === 0 ? [2, 0, 0, 0, 0, 0, 0, 0]
+            : [0, f > 1 ? 1 : 0, f > 2 ? 1 : 0, f > 3 ? 1 : 0, f > 4 ? 1 : 0, next(2), i, j];
+        }),
+        ...Array.from({ length: receipts }, () => [1, 0, 0, 0, 0, 0, 0, 0]),
+      ]), `club ${round}`);
     }
     assert.deepEqual(cheapestAssignment([]), []);
     assert.throws(() => cheapestAssignment([[[1]], [[2]]]), /more rows than columns/);

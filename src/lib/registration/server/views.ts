@@ -4,6 +4,7 @@ import {
 } from '../logic';
 import type { Account, AdminOverview, Payment, PublicInfo, SchoolDashboard, Settings, Student } from '../types';
 import { classCodeForDashboard, classCodesForOverview } from './class-code';
+import { isNotSetUp } from './errors';
 import type { Store } from './store';
 
 // What the dashboards and the public pages read (routes 4, 14 and 24), design 4.11.
@@ -15,6 +16,25 @@ function withoutPaymentDetails(s: Settings): Settings {
     allow_multi_category: s.allow_multi_category, bank_details: '', omt_details: '', whish_details: '',
     contact_details: s.contact_details, updated_at: s.updated_at,
   };
+}
+
+/**
+ * The payments without one the organiser removed. A removed payment comes back only when a press of the record window
+ * inserted it again after the removal and then failed before it could look (route 28): its id is kept in
+ * reg_removed_payments, so it is removed again here, and the page that lists it (the organiser's or the club's) neither
+ * shows nor counts it. One read, and only when the list holds a payment recorded by the organiser: there is none before
+ * supabase/payments-recorded.sql (if its table is missing all the same, nothing is removed).
+ */
+async function withoutRemoved(store: Store, payments: Payment[]): Promise<Payment[]> {
+  const recorded = payments.filter((p) => p.receipt_type === null).map((p) => p.id);
+  if (recorded.length === 0) return payments;
+  const back = await store.payments.removedAmong(recorded).catch((e: unknown) => {
+    if (isNotSetUp(e)) return [] as string[];
+    throw e;
+  });
+  if (back.length === 0) return payments;
+  for (const id of back) await store.payments.removeRecorded(id);
+  return payments.filter((p) => !back.includes(p.id));
 }
 
 function byAccount<T extends { account_id: string }>(rows: T[]): Map<string, T[]> {
@@ -36,11 +56,12 @@ export async function schoolDashboard(store: Store, account: Account, now: Date)
     return { account, window: windowState, settings: withoutPaymentDetails(settings), categories, students: [], payments: [], statement: null,
       class_code: null };
   }
-  const [students, payments, classCode] = await Promise.all([
+  const [students, listed, classCode] = await Promise.all([
     store.students.list({ accountId: account.id }),
     store.payments.list({ accountId: account.id }),
     classCodeForDashboard(store, account),
   ]);
+  const payments = await withoutRemoved(store, listed);
   return {
     account, window: windowState, settings, categories,
     students: sortStudents(students, categories),
@@ -52,10 +73,11 @@ export async function schoolDashboard(store: Store, account: Account, now: Date)
 
 /** Route 14: everything, with one statement per school and one row per category. */
 export async function adminOverview(store: Store, now: Date): Promise<AdminOverview> {
-  const [settings, list, accounts, students, payments, classCodes] = await Promise.all([
+  const [settings, list, accounts, students, listed, classCodes] = await Promise.all([
     store.settings.get(), store.categories.list(), store.accounts.list(), store.students.list(), store.payments.list(),
     classCodesForOverview(store),
   ]);
+  const payments = await withoutRemoved(store, listed);
   const categories = sortCategories(list);
   const studentsOf = byAccount<Student>(students);
   const paymentsOf = byAccount<Payment>(payments);

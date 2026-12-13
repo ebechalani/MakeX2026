@@ -467,6 +467,16 @@ export function supabaseStore(db: SupabaseClient): Store {
         check(error, 'payment removed');
         return data !== null;
       },
+      async removedAmong(ids) {
+        const wanted = [...new Set(ids.filter(isUuid))];
+        const out: string[] = [];
+        for (let i = 0; i < wanted.length; i += 100) { // 100 ids per read, so that the address stays short
+          const { data, error } = await db.from('reg_removed_payments').select('id').in('id', wanted.slice(i, i + 100));
+          check(error, 'payments removed');
+          for (const r of (data ?? []) as Row[]) out.push(text(r.id));
+        }
+        return out;
+      },
     },
 
     receipts: supabaseReceipts(db),

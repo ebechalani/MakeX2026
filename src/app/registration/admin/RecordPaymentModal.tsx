@@ -307,7 +307,9 @@ export default function RecordPaymentModal({ account, data, reload, notify, onCl
       // on screen has said what became of this id since: that window's notice stays.
       const told = shown.current || (lastPress(paymentId, press) && stillKept(account.id, paymentId));
       if (settlesId(answer, shown.current)) forgetUnanswered(account.id, paymentId);
-      if (lost || answer.reload) void reload(); // also when the account is gone or its status changed
+      // Also when the account is gone or its status changed, and after a 410: the payment may have been removed just now
+      // (route 28 removes a removed payment that an earlier press brought back), or on another page.
+      if (lost || answer.reload || answer.removed) void reload();
       if (!shown.current) {
         if (told) {
           notify({ tone: 'warning', text: !lost && answer.removed

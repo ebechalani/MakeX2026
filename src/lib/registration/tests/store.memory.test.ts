@@ -239,5 +239,6 @@ describe('memory store: payments received outside the portal (payments-recorded.
     assert.equal(await store.payments.removeRecorded(p.id), false);
     // reg_removed_payments comes with the same file (W8-1)
     await assert.rejects(store.payments.removed(randomUUID()), NotSetUpError);
+    await assert.rejects(store.payments.removedAmong([randomUUID()]), NotSetUpError);
   });
 });

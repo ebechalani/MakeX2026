@@ -97,10 +97,11 @@ export interface Store {
     // Before that file, NotSetUpError (the receipt columns are NOT NULL, and reg_removed_payments is missing).
     // removeRecorded deletes only a payment without a receipt (false when there is none with this id), after keeping its
     // id in reg_removed_payments; removed says whether a payment with this id was removed, so that it is never recorded
-    // again.
+    // again; removedAmong gives the ids of a list that were removed (a payment that came back is removed again, views.ts).
     record(row: RecordedPayment, now: Date): Promise<Payment>;
     removeRecorded(id: string): Promise<boolean>;
     removed(id: string): Promise<boolean>;
+    removedAmong(ids: string[]): Promise<string[]>;
   };
   receipts: ReceiptStore;
 }
