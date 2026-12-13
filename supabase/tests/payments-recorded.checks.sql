@@ -4,8 +4,9 @@
 -- prints 'all recorded payment checks passed'. The data checks (2) run inside BEGIN ... ROLLBACK and leave nothing behind.
 
 -- 1. Objects: both receipt columns may be empty; the guard exists once, with its rule; the other checks of reg_payments
---    are unchanged; RLS on, no policy, no right for anon or authenticated, all four for the server; no function, view,
---    trigger or policy came with this file.
+--    are unchanged; RLS on, no policy, no right for anon or authenticated, all four for the server; reg_removed_payments
+--    has only its id (the key) and removed_at, RLS on, no policy, no right for anon or authenticated, and the server may
+--    only read and add rows; no function, view, trigger or policy came with this file.
 DO $$
 DECLARE
   n int;
@@ -46,19 +47,52 @@ BEGIN
   END IF;
   RAISE NOTICE 'ok: reg_payments: RLS on, no policy, no right for anon or authenticated, all four for the server';
 
-  SELECT count(*) INTO n FROM pg_trigger WHERE tgrelid = 'public.reg_payments'::regclass AND NOT tgisinternal;
-  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % triggers on reg_payments', n; END IF;
+  SELECT count(*) INTO n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'reg_removed_payments';
+  IF n <> 2 THEN RAISE EXCEPTION 'FAIL: reg_removed_payments has % columns, not 2', n; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'reg_removed_payments'
+                  AND column_name = 'id' AND data_type = 'uuid' AND is_nullable = 'NO')
+     OR NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'reg_removed_payments'
+                     AND column_name = 'removed_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO'
+                     AND column_default = 'now()') THEN
+    RAISE EXCEPTION 'FAIL: the columns of reg_removed_payments are not id uuid and removed_at timestamptz default now()';
+  END IF;
+  SELECT count(*) INTO n FROM pg_constraint WHERE conrelid = 'public.reg_removed_payments'::regclass AND contype = 'p'
+     AND pg_get_constraintdef(oid) = 'PRIMARY KEY (id)';
+  IF n <> 1 THEN RAISE EXCEPTION 'FAIL: the id is not the key of reg_removed_payments'; END IF;
+  RAISE NOTICE 'ok: reg_removed_payments holds only its id (the key) and removed_at';
+
+  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.reg_removed_payments'::regclass) THEN
+    RAISE EXCEPTION 'FAIL: row level security is off on reg_removed_payments';
+  END IF;
+  SELECT count(*) INTO n FROM pg_policies WHERE schemaname = 'public' AND tablename = 'reg_removed_payments';
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % policies on reg_removed_payments', n; END IF;
+  IF has_table_privilege('anon', 'public.reg_removed_payments', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+     OR has_table_privilege('authenticated', 'public.reg_removed_payments', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
+    RAISE EXCEPTION 'FAIL: anon or authenticated has a right on reg_removed_payments';
+  END IF;
+  IF NOT (has_table_privilege('service_role', 'public.reg_removed_payments', 'SELECT')
+          AND has_table_privilege('service_role', 'public.reg_removed_payments', 'INSERT'))
+     OR has_table_privilege('service_role', 'public.reg_removed_payments', 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
+    RAISE EXCEPTION 'FAIL: the server may do more or less than read and add rows of reg_removed_payments';
+  END IF;
+  RAISE NOTICE 'ok: reg_removed_payments: RLS on, no policy, no right for anon or authenticated, the server only reads and adds';
+
+  SELECT count(*) INTO n FROM pg_trigger
+   WHERE tgrelid IN ('public.reg_payments'::regclass, 'public.reg_removed_payments'::regclass) AND NOT tgisinternal;
+  IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % triggers on reg_payments and reg_removed_payments', n; END IF;
   SELECT count(*) INTO n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
    WHERE s.nspname = 'public' AND p.proname <> 'reg_sim_code_not_shared';
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % functions in public besides the class code guard', n; END IF;
   SELECT count(*) INTO n FROM pg_views WHERE schemaname = 'public';
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL: % views in public', n; END IF;
-  RAISE NOTICE 'ok: no trigger on reg_payments, no new function, no view';
+  RAISE NOTICE 'ok: no trigger on reg_payments or reg_removed_payments, no new function, no view';
 END $$;
 
 -- 2. Data: a recorded payment (no receipt, verified) is accepted; without a receipt it can never be pending or rejected;
 --    a path without a type (or a type without a path) is refused; a school's payment still needs a receipt path of the
---    server's form, and still starts as pending; the recorded payment can be deleted.
+--    server's form, and still starts as pending; the recorded payment can be deleted. As the server (service_role): the
+--    id of a removed payment is kept once (the same id again is a unique_violation, which the portal ignores) and read
+--    back; changing or deleting it is refused.
 BEGIN;
 DO $$
 DECLARE
@@ -125,6 +159,29 @@ BEGIN
   DELETE FROM public.reg_payments WHERE id = rec AND receipt_path IS NULL;
   IF EXISTS (SELECT 1 FROM public.reg_payments WHERE id = rec) THEN RAISE EXCEPTION 'FAIL: the recorded payment was not removed'; END IF;
   RAISE NOTICE 'ok: a recorded payment can be removed';
+
+  SET LOCAL ROLE service_role;
+  INSERT INTO public.reg_removed_payments (id) VALUES (rec);
+  BEGIN
+    INSERT INTO public.reg_removed_payments (id) VALUES (rec);
+    RAISE EXCEPTION 'FAIL: the id of a removed payment was kept twice';
+  EXCEPTION WHEN unique_violation THEN RAISE NOTICE 'ok: the id of a removed payment is kept once (unique_violation)';
+  END;
+  IF NOT EXISTS (SELECT 1 FROM public.reg_removed_payments WHERE id = rec AND removed_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'FAIL: the server cannot read the id it kept';
+  END IF;
+  RAISE NOTICE 'ok: the server keeps the id of a removed payment and reads it back';
+  BEGIN
+    UPDATE public.reg_removed_payments SET removed_at = now() WHERE id = rec;
+    RAISE EXCEPTION 'FAIL: the server changed a kept id';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'ok: the server cannot change a kept id (insufficient_privilege)';
+  END;
+  BEGIN
+    DELETE FROM public.reg_removed_payments WHERE id = rec;
+    RAISE EXCEPTION 'FAIL: the server deleted a kept id';
+  EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'ok: the server cannot delete a kept id (insufficient_privilege)';
+  END;
+  RESET ROLE;
 END $$;
 ROLLBACK;
 
