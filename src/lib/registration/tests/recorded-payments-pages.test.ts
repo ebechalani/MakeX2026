@@ -1255,6 +1255,28 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
       rejected(again, '2026-11-10T11:00:00.000Z', 'Already recorded: paid on 4 Nov')]), []);
   });
 
+  test('two receipts of one money, one typed with another amount: one verified, the other rejected as sent twice (eighteenth review, R18-1)', () => {
+    // Four students at USD 120.50. The club pays USD 120.50 by Whish on the 3rd; on the 4th it sends the receipt typed
+    // USD 241, then at once the same picture typed USD 120.50 (a club cannot correct a receipt it sent). On the 5th the
+    // right one is verified and the other rejected as sent twice, as the README says: USD 120.50 is counted once. The
+    // rejected one is still asked for (the right one was sent before the rejection): the README has them told on WhatsApp
+    const cats = categories({ 'fire-fighter-8-9': 12050 });
+    const students = [1, 2, 3, 4].map((n) => student(n, 1, 'fire-fighter-8-9'));
+    const typo = payment(202, 1, { method: 'whish', amount_cents: 24100, paid_on: '2026-11-03', created_at: '2026-11-04T10:00:00.000Z',
+      reference: '', status: 'rejected', reviewed_at: '2026-11-05T09:00:00.000Z',
+      review_note: 'Sent twice: your receipt of USD 120.50 is verified. Nothing more to send.' });
+    const right = payment(203, 1, { method: 'whish', amount_cents: 12050, paid_on: '2026-11-03', created_at: '2026-11-04T10:01:00.000Z',
+      reference: '', status: 'verified', reviewed_at: '2026-11-05T09:01:00.000Z' });
+    assert.deepEqual(open([typo, right]), [typo.id]);
+    const once = schoolDashboard({ cats, students, payments: [typo, right] }).statement;
+    assert.deepEqual([once?.verified_cents, once?.balance_cents], [12050, 36150]);
+    // had the typo been rejected asking for the right amount, the receipt sent again (dated the 6th) would be a second
+    // receipt of that money: verified, it would count it twice. So the README verifies at most one receipt per money
+    const twice = schoolDashboard({ cats, students, payments: [typo, right, payment(204, 1, { method: 'whish', amount_cents: 12050,
+      paid_on: '2026-11-06', created_at: '2026-11-06T10:00:00.000Z', reference: '', status: 'verified', reviewed_at: '2026-11-07T09:00:00.000Z' })] }).statement;
+    assert.deepEqual([twice?.verified_cents, twice?.balance_cents], [24100, 24100]);
+  });
+
   test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {
     // An exact generator (31 bits, its high bits read), so that the tables really vary: 1 to 5 rows, up to 3 more columns,
     // costs of 1 to 9 numbers, as many as unansweredRejections compares (thirteenth review, C13-2).
