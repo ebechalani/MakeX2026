@@ -1219,6 +1219,42 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
       [bank.id]);
   });
 
+  test('a receipt for money already recorded, typed with the amount of another payment of theirs: rejected asking for the right amount (seventeenth review, R17-1)', () => {
+    // Four students at USD 120.50. The club pays USD 120.50 by Whish on the 4th and USD 241 (two students) on the 7th, both
+    // from one number; you record both on the 7th, noted with it. On the 8th the club sends a receipt for each anyway, with
+    // no number: USD 241 dated the 7th, and one dated the 4th typed USD 241 (the amount of its other payment). The window
+    // names the USD 241 payment next to both, and nothing next to the USD 120.50 one
+    const noted = 'Whish from 76 543 210';
+    const big = recordedPayment(197, 1, { method: 'whish', amount_cents: 24100, paid_on: '2026-11-07', reference: noted,
+      created_at: '2026-11-07T12:00:00.000Z' });
+    const small = recordedPayment(198, 1, { method: 'whish', amount_cents: 12050, paid_on: '2026-11-04', reference: noted,
+      created_at: '2026-11-07T12:01:00.000Z' });
+    const sent = (n: number, paid_on: string, created_at: string, amount_cents = 24100) =>
+      payment(n, 1, { method: 'whish', amount_cents, paid_on, created_at, reference: '' });
+    const rejected = (p: Payment, reviewed_at: string, review_note: string): Payment => ({ ...p, status: 'rejected', reviewed_at, review_note });
+    const forBig = sent(199, '2026-11-07', '2026-11-08T10:00:00.000Z');
+    const typed = sent(200, '2026-11-04', '2026-11-08T10:05:00.000Z');
+    const data = adminOverview([account(1)], [], [big, small, forBig, typed]);
+    assert.deepEqual(lookalikeLines(forBig, data),
+      [`Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(big.created_at)}.`]);
+    assert.deepEqual(lookalikeLines(typed, data), [`Possible duplicate: same amount as the payment you recorded on ${formatDateTime(big.created_at)}.`]);
+    // both rejected as already recorded: the typed one is still asked for (the USD 241 payment answers the other one, of its
+    // date; the USD 120.50 one is of another amount, recorded before it was sent)
+    const forBigRejected = rejected(forBig, '2026-11-09T09:00:00.000Z', 'Already recorded: paid on 7 Nov');
+    assert.deepEqual(open([big, small, forBigRejected, rejected(typed, '2026-11-09T09:05:00.000Z', 'Already recorded: paid on 4 Nov')]),
+      [typed.id]);
+    // the rule of the README: the typed one rejected asking for the right amount (still asked for: they are told on
+    // WhatsApp too); the receipt they send again, of USD 120.50 dated the 4th, is flagged next to the USD 120.50 payment and
+    // rejected as already recorded: nothing is asked for, and only the two payments you recorded are counted
+    const typedRejected = rejected(typed, '2026-11-09T09:05:00.000Z', 'The receipt shows USD 120.50. Please send it again with this amount.');
+    assert.deepEqual(open([big, small, forBigRejected, typedRejected]), [typed.id]);
+    const again = sent(201, '2026-11-04', '2026-11-10T10:00:00.000Z', 12050);
+    assert.deepEqual(lookalikeLines(again, adminOverview([account(1)], [], [big, small, forBigRejected, typedRejected, again])),
+      [`Possible duplicate: same amount and date as the payment you recorded on ${formatDateTime(small.created_at)}.`]);
+    assert.deepEqual(open([big, small, forBigRejected, typedRejected,
+      rejected(again, '2026-11-10T11:00:00.000Z', 'Already recorded: paid on 4 Nov')]), []);
+  });
+
   test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {
     // An exact generator (31 bits, its high bits read), so that the tables really vary: 1 to 5 rows, up to 3 more columns,
     // costs of 1 to 9 numbers, as many as unansweredRejections compares (thirteenth review, C13-2).
