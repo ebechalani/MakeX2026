@@ -1277,6 +1277,26 @@ describe('recorded payments: the notice of a rejected receipt (Overview and Fees
     assert.deepEqual([twice?.verified_cents, twice?.balance_cents], [24100, 24100]);
   });
 
+  test('payments that reach receipts only together: the oldest receipt first, as the README says (nineteenth review, R19-1)', () => {
+    // Two receipts of USD 241, by Whish and by OMT, sent on the 4th, rejected on the 5th: neither transfer came. Each team
+    // then pays its USD 241 in cash at trainings, in two parts, recorded on their days. Recorded as 141, 141, 100 and 100,
+    // the Whish receipt (the oldest) takes 141 + 141 and the OMT one is still asked for, though its money was recorded (the
+    // README's example: note the number of each receipt in one of its parts, or tell them on WhatsApp)
+    const note = 'Not received on our account. Please check with your bank and send it again.';
+    const whish = payment(205, 1, { method: 'whish', amount_cents: 24100, paid_on: '2026-11-03', created_at: '2026-11-04T10:00:00.000Z',
+      reference: 'TX 55501234', status: 'rejected', reviewed_at: '2026-11-05T09:00:00.000Z', review_note: note });
+    const omt = payment(206, 1, { method: 'omt', amount_cents: 24100, paid_on: '2026-11-03', created_at: '2026-11-04T10:05:00.000Z',
+      reference: 'OMT 0123456', status: 'rejected', reviewed_at: '2026-11-05T09:05:00.000Z', review_note: note });
+    const part = (n: number, amount_cents: number, day: number, reference = 'Cash received at the training') =>
+      recordedPayment(n, 1, { amount_cents, reference, paid_on: `2026-11-0${day}`, created_at: `2026-11-0${day}T13:00:00.000Z` });
+    assert.deepEqual(open([whish, omt, part(207, 14100, 6), part(208, 14100, 7), part(209, 10000, 8), part(210, 10000, 9)]), [omt.id]);
+    // recorded as 141, 100, 141 and 100: both are answered
+    assert.deepEqual(open([whish, omt, part(207, 14100, 6), part(208, 10000, 7), part(209, 14100, 8), part(210, 10000, 9)]), []);
+    // in that first order, with the OMT number in the note of one part: both are answered
+    assert.deepEqual(open([whish, omt, part(207, 14100, 6), part(208, 14100, 7), part(209, 10000, 8),
+      part(210, 10000, 9, 'Cash for OMT 0123456')]), []);
+  });
+
   test('cheapestAssignment: the cheapest of all the ways on random tables, and on tables built as for the receipts of a club (tenth review, A10-1)', () => {
     // An exact generator (31 bits, its high bits read), so that the tables really vary: 1 to 5 rows, up to 3 more columns,
     // costs of 1 to 9 numbers, as many as unansweredRejections compares (thirteenth review, C13-2).
