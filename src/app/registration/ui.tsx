@@ -237,11 +237,17 @@ export function ReceiptLink({ href, type, thumbnail = false, onOpen }: {
   return <a href={href} target="_blank" rel="noopener noreferrer" className={cls.btnRow}>{content}</a>;
 }
 
-/** Opens WhatsApp with the text ready to send (the number of the account; nothing is sent by itself). */
-export function WhatsAppButton({ phone, text, small = false }: { phone: string; text: string; small?: boolean }) {
+/**
+ * Opens WhatsApp with the text ready to send (the number of the account; nothing is sent by itself). `label` and
+ * `ariaLabel`: for a second WhatsApp text on the same row (the simulator fee reminder in Accounts).
+ */
+export function WhatsAppButton({ phone, text, small = false, label, ariaLabel }: {
+  phone: string; text: string; small?: boolean; label?: string; ariaLabel?: string;
+}) {
   return (
-    <a href={whatsappLink(phone, text)} target="_blank" rel="noopener noreferrer" className={small ? cls.btnRow : cls.btnApprove}>
-      {small ? 'WhatsApp' : 'Send on WhatsApp'}
+    <a href={whatsappLink(phone, text)} target="_blank" rel="noopener noreferrer" className={small ? cls.btnRow : cls.btnApprove}
+      aria-label={ariaLabel}>
+      {label ?? (small ? 'WhatsApp' : 'Send on WhatsApp')}
     </a>
   );
 }

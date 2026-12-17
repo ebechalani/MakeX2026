@@ -104,25 +104,25 @@ describe('the simulator fee: USD 20 per school or club in all cases', () => {
 
   test('approval WhatsApp text', () => {
     const msg = WA.approved(account(1, { sim_fee_stop_on: '2026-12-19' }), 'https://make-x2026.vercel.app',
-      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, TODAY));
+      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay(account(1, { sim_fee_stop_on: '2026-12-19' })));
     assert.ok(msg.endsWith('register your students. Your school or club has a class code for the MakeX simulators, in the Students tab, and '
-      + 'each student you add gets a personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Friday '
-      + `18 December 2026. ${FEE}`), msg);
+      + 'each student you add gets a personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Sunday '
+      + `3 January 2027. ${FEE}`), msg);
   });
 
   // Review P4: before simulator-class-code.sql has run, the approval text does not promise a class code.
   test('approval WhatsApp text with no class code in the database: personal codes only, the same fee words', () => {
     const msg = WA.approved(account(1, { sim_fee_stop_on: '2026-12-19' }), 'https://make-x2026.vercel.app',
-      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, TODAY), false);
+      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay(account(1, { sim_fee_stop_on: '2026-12-19' })), false);
     assert.ok(msg.endsWith('register your students. Each student you add gets a personal code for the MakeX simulators. The simulator fee is '
-      + `USD 20.00 for your school or club in all cases, to pay by Friday 18 December 2026. ${FEE}`), msg);
+      + `USD 20.00 for your school or club in all cases, to pay by Sunday 3 January 2027. ${FEE}`), msg);
     assert.equal(msg.includes('class code'), false);
   });
 
   test('organiser Accounts tab: the WhatsApp link of an approved club names the class code only when class codes exist', () => {
     const acc = account(1, { sim_fee_stop_on: '2026-12-19' });
     const link = (classCodes: Record<string, string> | null) => decodeURIComponent(
-      /href="https:\/\/wa\.me\/[^"?]*\?text=([^"]*)"/.exec(render(h(AccountsTab, { data: adminOverview([acc], [], [], undefined, classCodes),
+      /href="https:\/\/wa\.me\/[^"?]*\?text=([^"]*)"[^>]*>WhatsApp<\/a>/.exec(render(h(AccountsTab, { data: adminOverview([acc], [], [], undefined, classCodes),
         reload: resolved, notify: noop, view: { filter: 'all' as const, query: '' }, onView: noop })))?.[1] ?? '');
     assert.ok(link({ [acc.id]: 'TESTC2AS' }).includes('Your school or club has a class code for the MakeX simulators'));
     const none = link(null);
@@ -132,8 +132,7 @@ describe('the simulator fee: USD 20 per school or club in all cases', () => {
 
   test('Fees & payments: the simulator fee line with the last day; none for an account without the fee', () => {
     const text = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_stop_on: '2026-12-19' }) }) })));
-    assert.ok(text.includes('Simulator fee: USD 20.00 per school or club in all cases, to pay within 7 days of approval, by Friday 18 December '
-      + `2026. ${FEE}`), text);
+    assert.ok(text.includes(`Simulator fee: USD 20.00 per school or club in all cases, to pay by Sunday 3 January 2027. ${FEE}`), text);
     const waived = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_waived: true }) }) })));
     assert.equal(waived.includes('Simulator fee'), false);
   });
@@ -180,19 +179,25 @@ describe('the simulator fee: USD 20 per school or club in all cases', () => {
     assert.deepEqual(body[body.length - 1], ['Rest of the simulator fee (USD 20.00 at least per school or club)', '', '', '', 'USD 20.00']);
   });
 
-  // Review P2: no "to pay … by <date>" once the last day has passed or the fee is paid.
+  // Review P2: no "to pay … by <date>" once the last day has passed or the fee is paid. Step 2A: the last day is the day
+  // before the stop day, never before Sunday 3 January 2027.
   test('Fees & payments: the last day is left out once it has passed or USD 20.00 is verified', () => {
     const rule = `Simulator fee: USD 20.00 per school or club in all cases. ${FEE}`;
-    const past = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_stop_on: '2026-11-25' }) }) })));
+    const on = (today: string, d: ReturnType<typeof schoolDashboard>) => ({ ...d, window: { ...d.window, today } });
+    const early = account(1, { sim_fee_stop_on: '2026-12-19' });
+    const past = textOf(render(h(FeesSummary, { data: on('2027-01-04', schoolDashboard({ account: early })) })));
     assert.ok(past.includes(rule), past);
-    assert.equal(/to pay within|November/.test(past), false, past);
-    const paid = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_stop_on: '2026-12-19' }),
+    assert.equal(/to pay by|January|December/.test(past), false, past);
+    const paid = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: early,
       payments: [payment(1, 1, { amount_cents: 2000, status: 'verified' })] }) })));
     assert.ok(paid.includes(rule), paid);
-    assert.equal(paid.includes('to pay within'), false);
-    // the last day itself still names it (TODAY is 3 December)
-    const lastDay = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_stop_on: '2026-12-04' }) }) })));
-    assert.ok(lastDay.includes('to pay within 7 days of approval, by Thursday 3 December 2026.'), lastDay);
+    assert.equal(paid.includes('to pay by'), false);
+    // the last day itself still names it
+    const lastDay = textOf(render(h(FeesSummary, { data: on('2027-01-03', schoolDashboard({ account: early })) })));
+    assert.ok(lastDay.includes('to pay by Sunday 3 January 2027.'), lastDay);
+    // a club approved on 29 December has its own 7 days
+    const later = textOf(render(h(FeesSummary, { data: schoolDashboard({ account: account(1, { sim_fee_stop_on: '2027-01-05' }) }) })));
+    assert.ok(later.includes('to pay by Monday 4 January 2027.'), later);
   });
 });
 

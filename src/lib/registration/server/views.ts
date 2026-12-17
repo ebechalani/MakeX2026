@@ -22,10 +22,11 @@ function withoutPaymentDetails(s: Settings): Settings {
  * The payments without one the organiser removed. A removed payment comes back only when a press of the record window
  * inserted it again after the removal and then failed before it could look (route 28): its id is kept in
  * reg_removed_payments, so it is removed again here, and the page that lists it (the organiser's or the club's) neither
- * shows nor counts it. One read, and only when the list holds a payment recorded by the organiser: there is none before
- * supabase/payments-recorded.sql (if its table is missing all the same, nothing is removed).
+ * shows nor counts it; nor does the simulator check, when it adds up a club's fee (server/simulator.ts). One read, and
+ * only when the list holds a payment recorded by the organiser: there is none before supabase/payments-recorded.sql (if
+ * its table is missing all the same, nothing is removed).
  */
-async function withoutRemoved(store: Store, payments: Payment[]): Promise<Payment[]> {
+export async function withoutRemoved(store: Store, payments: Payment[]): Promise<Payment[]> {
   const recorded = payments.filter((p) => p.receipt_type === null).map((p) => p.id);
   if (recorded.length === 0) return payments;
   const back = await store.payments.removedAmong(recorded).catch((e: unknown) => {

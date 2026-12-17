@@ -58,7 +58,7 @@ describe('recorded payments: the simulator fee state (logic and the words of a r
     assert.equal(feeLeftCents(account(1, { status: 'pending' }), 0), 0);
   });
 
-  test('simFeeLine: none, paid, receipt to verify, not paid yet with the last day, then the last day was', () => {
+  test('simFeeLine: none, paid, receipt to verify, not paid yet with the last day, then the last day was and the codes paused', () => {
     const a = account(1, { sim_fee_stop_on: '2026-12-19' });
     const s = (verified_cents: number, pending_cents = 0) => ({ verified_cents, pending_cents });
     assert.deepEqual(simFeeLine(account(1, { sim_fee_waived: true }), s(0), TODAY), { text: 'Simulator fee: none', tone: 'none' });
@@ -66,13 +66,24 @@ describe('recorded payments: the simulator fee state (logic and the words of a r
     assert.deepEqual(simFeeLine(a, s(12050), '2027-03-01'), { text: 'Simulator fee: paid', tone: 'paid' });
     assert.deepEqual(simFeeLine(a, s(500, 1500), TODAY), { text: 'Simulator fee: receipt to verify', tone: 'wait' });
     assert.deepEqual(simFeeLine(a, s(0, 12050), '2026-12-25'), { text: 'Simulator fee: receipt to verify', tone: 'wait' });
-    const notYet = { text: 'Simulator fee: not paid yet, last day 18 December 2026', tone: 'wait' };
+    // step 2A: no stop before Monday 4 January 2027, so the last day of a club approved by 12 December is Sunday 3 January
+    const notYet = { text: 'Simulator fee: not paid yet, last day 3 January 2027', tone: 'wait' };
     assert.deepEqual(simFeeLine(a, s(1999), TODAY), notYet);
     assert.deepEqual(simFeeLine(a, s(500, 1000), '2026-12-18'), notYet, 'USD 15 in all is not enough');
     assert.deepEqual(simFeeLine(a, null, TODAY), notYet, 'no statement: nothing paid');
-    assert.deepEqual(simFeeLine(a, s(0), '2026-12-19'), { text: 'Simulator fee: not paid, last day was 18 December 2026', tone: 'late' });
-    // no date written (the write failed at approval): the last day of an approval today, as in the approval WhatsApp text
+    assert.deepEqual(simFeeLine(a, s(0), '2026-12-19'), notYet, 'the date of the row has come: no stop before 4 January');
+    assert.deepEqual(simFeeLine(a, s(0), '2027-01-03'), notYet, 'the last day');
+    const paused = { text: 'Simulator fee: not paid, last day was 3 January 2027 (codes paused)', tone: 'late' };
+    assert.deepEqual(simFeeLine(a, s(0), '2027-01-04'), paused, 'the stop day');
+    assert.deepEqual(simFeeLine(a, s(1999, 0), '2027-02-01'), paused);
+    assert.deepEqual(simFeeLine(a, s(0, 2000), '2027-01-04'), { text: 'Simulator fee: receipt to verify (codes paused)', tone: 'late' });
+    assert.deepEqual(simFeeLine(a, s(2000), '2027-01-04'), { text: 'Simulator fee: paid', tone: 'paid' });
+    assert.deepEqual(simFeeLine(account(1, { sim_fee_stop_on: '2027-01-20' }), s(0), '2027-01-19'),
+      { text: 'Simulator fee: not paid yet, last day 19 January 2027', tone: 'wait' }, 'approved on 13 January: its own 7 days');
+    // no date written (the write failed at approval): 7 days after the day of the approval (its last status change)
     assert.deepEqual(simFeeLine(account(1), s(0), TODAY), notYet);
+    assert.deepEqual(simFeeLine(account(1, { status_changed_at: '2027-01-10T08:00:00Z' }), s(0), '2027-01-16'),
+      { text: 'Simulator fee: not paid yet, last day 16 January 2027', tone: 'wait' });
   });
 });
 
@@ -95,7 +106,7 @@ describe('recorded payments: organiser Accounts tab', () => {
     const html = tab();
     const text = textOf(html);
     assert.ok(text.includes('Simulator fee: paid Record a payment'), text);
-    assert.ok(text.includes('Simulator fee: not paid yet, last day 18 December 2026 Record a payment'), text);
+    assert.ok(text.includes('Simulator fee: not paid yet, last day 3 January 2027 Record a payment Fee reminder'), text);
     assert.ok(text.includes('Simulator fee: receipt to verify Record a payment'), text);
     assert.ok(text.includes('Simulator fee: none Record a payment'), text);
     assert.equal(text.split('Simulator fee:').length - 1, 4);
@@ -106,9 +117,11 @@ describe('recorded payments: organiser Accounts tab', () => {
     assert.ok(html.includes('<span class="text-white/60">Simulator fee: none</span>'));
   });
 
-  test('after the last day, an unpaid fee is in red with the day it was', () => {
-    const html = tab('2026-12-20');
-    assert.ok(html.includes('<span class="text-red-300">Simulator fee: not paid, last day was 18 December 2026</span>'), textOf(html));
+  test('after the last day, an unpaid fee is in red with the day it was and the codes paused', () => {
+    assert.ok(tab('2027-01-03').includes('<span class="text-amber-300">Simulator fee: not paid yet, last day 3 January 2027</span>'));
+    const html = tab('2027-01-04');
+    assert.ok(html.includes('<span class="text-red-300">Simulator fee: not paid, last day was 3 January 2027 (codes paused)</span>'), textOf(html));
+    assert.ok(html.includes('<span class="text-red-300">Simulator fee: receipt to verify (codes paused)</span>'), textOf(html));
     assert.ok(textOf(html).includes('Simulator fee: paid'), 'a paid fee stays paid');
   });
 });

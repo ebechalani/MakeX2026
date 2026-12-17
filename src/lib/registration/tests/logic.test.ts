@@ -5,6 +5,7 @@ import {
   dateFromParts, dateParts, duplicateMessage, findDuplicate, findLookalike, fittingCategories, isIsoDate, normTeamName,
   paymentLookalikes, phoneSearchDigits, registrationWindow, sameStudent, searchMatches, sortCategories, sortStudents, studentKey,
   toAsciiDigits, todayIn, addDays, simFeeStopOn, simFeeLastDay, simFeeCentsOf, SIM_FEE_CENTS, SIM_FEE_START_FLOOR, SIM_FEE_FIRST_STOP,
+  simFeeStopDay, simFeeReminderFrom, simFeeMayStop, simFeeStopped, simFeeCovered,
 } from '@/lib/registration/logic';
 import { SEED_CATEGORIES } from '@/lib/registration/seed';
 import type { Account, Category, Payment, Student } from '@/lib/registration/types';
@@ -483,10 +484,11 @@ describe('simulator fee dates (simulator sign-up, step 1)', () => {
     assert.equal(addDays('2026-12-12', 7), '2026-12-19');
     assert.equal(addDays('2026-12-12', 0), '2026-12-12');
   });
-  test('the fee is 20.00 and the dates are fixed', () => {
+  test('the fee is 20.00 and the dates are fixed: no code stops before Monday 4 January 2027', () => {
     assert.equal(SIM_FEE_CENTS, 2000);
     assert.equal(SIM_FEE_START_FLOOR, '2026-12-12');
-    assert.equal(SIM_FEE_FIRST_STOP, '2026-12-19');
+    assert.equal(SIM_FEE_FIRST_STOP, '2027-01-04');
+    assert.equal(new Date(`${SIM_FEE_FIRST_STOP}T12:00:00Z`).getUTCDay(), 1, 'a Monday');
   });
   test('simFeeStopOn: 7 days after the approval day, never before 19 December 2026', () => {
     assert.equal(simFeeStopOn('2026-12-01'), '2026-12-19');
@@ -495,9 +497,51 @@ describe('simulator fee dates (simulator sign-up, step 1)', () => {
     assert.equal(simFeeStopOn('2026-12-13'), '2026-12-20');
     assert.equal(simFeeStopOn('2026-12-28'), '2027-01-04');
   });
-  test('simFeeLastDay: the day before the stop day; from today when the date is missing', () => {
-    assert.equal(simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, '2026-12-30'), '2026-12-18');
-    assert.equal(simFeeLastDay({ sim_fee_stop_on: null }, '2026-12-10'), '2026-12-18');
-    assert.equal(simFeeLastDay({ sim_fee_stop_on: null }, '2026-12-20'), '2026-12-26');
+  // Step 2A: the dates of the reminder and of the stop.
+  const clock = (stop: string | null, changed: string | null = '2026-12-20T08:00:00Z', created = '2026-12-01T08:00:00Z') =>
+    ({ sim_fee_stop_on: stop, status_changed_at: changed, created_at: created });
+  test('simFeeStopDay: the date of the row, never before 4 January 2027', () => {
+    assert.equal(simFeeStopDay(clock('2026-12-19')), '2027-01-04', 'approved by 12 December');
+    assert.equal(simFeeStopDay(clock('2027-01-03')), '2027-01-04', 'approved on 27 December');
+    assert.equal(simFeeStopDay(clock('2027-01-04')), '2027-01-04', 'approved on 28 December');
+    assert.equal(simFeeStopDay(clock('2027-01-05')), '2027-01-05', 'approved on 29 December: its own 7 days');
+    assert.equal(simFeeStopDay(clock('2027-02-10')), '2027-02-10');
+  });
+  test('simFeeStopDay without a date (the write failed at approval): 7 days after the Beirut day of the approval, else of the sign-up', () => {
+    assert.equal(simFeeStopDay(clock(null, '2027-01-10T08:00:00Z')), '2027-01-17');
+    assert.equal(simFeeStopDay(clock(null, '2027-01-10T22:30:00Z')), '2027-01-18', 'after 00:00 in Beirut: the next day');
+    assert.equal(simFeeStopDay(clock(null, '2026-12-20T08:00:00Z')), '2027-01-04');
+    assert.equal(simFeeStopDay(clock(null, null, '2027-01-20T08:00:00Z')), '2027-01-27', 'no status change: the sign-up');
+    assert.equal(simFeeStopDay(clock(null, 'not a date')), '2027-01-04', 'a broken timestamp never throws');
+  });
+  test('simFeeLastDay: the day before the stop day, Sunday 3 January 2027 at the earliest', () => {
+    assert.equal(simFeeLastDay(clock('2026-12-19')), '2027-01-03');
+    assert.equal(simFeeLastDay(clock('2027-01-05')), '2027-01-04');
+    assert.equal(simFeeLastDay(clock('2027-03-01')), '2027-02-28');
+    assert.equal(simFeeLastDay(clock(null, '2027-01-10T08:00:00Z')), '2027-01-16');
+  });
+  test('simFeeReminderFrom: day 5 after the approval, from the date of the row (not moved to January)', () => {
+    assert.equal(simFeeReminderFrom(clock('2026-12-19')), '2026-12-17', 'approved by 12 December: shown from the release');
+    assert.equal(simFeeReminderFrom(clock('2027-01-04')), '2027-01-02');
+    assert.equal(simFeeReminderFrom(clock('2027-01-20')), '2027-01-18');
+    assert.equal(simFeeReminderFrom(clock(null, '2027-01-10T08:00:00Z')), '2027-01-15');
+  });
+  test('simFeeMayStop and simFeeStopped: from the stop day, while the fee is owed and less than USD 20 is verified', () => {
+    const acc = (over: Partial<Pick<Account, 'status' | 'sim_fee_stop_on' | 'sim_fee_waived'>> = {}) =>
+      ({ ...clock('2026-12-19'), status: 'approved' as const, sim_fee_waived: false, ...over });
+    assert.equal(simFeeMayStop(acc(), '2027-01-03'), false, 'the last day');
+    assert.equal(simFeeMayStop(acc(), '2027-01-04'), true, 'the stop day');
+    assert.equal(simFeeMayStop(acc(), '2027-06-01'), true);
+    assert.equal(simFeeMayStop(acc({ sim_fee_waived: true }), '2027-06-01'), false, "the organiser's account");
+    assert.equal(simFeeMayStop(acc({ status: 'pending' }), '2027-06-01'), false);
+    assert.equal(simFeeMayStop(acc({ status: 'suspended' }), '2027-06-01'), true, 'suspended: owed (its codes are paused anyway)');
+    assert.equal(simFeeMayStop(acc({ sim_fee_stop_on: '2027-01-20' }), '2027-01-19'), false);
+    assert.equal(simFeeMayStop(acc({ sim_fee_stop_on: '2027-01-20' }), '2027-01-20'), true);
+    assert.equal(simFeeStopped(acc(), 0, '2027-01-04'), true);
+    assert.equal(simFeeStopped(acc(), 1999, '2027-01-04'), true, 'one cent short');
+    assert.equal(simFeeStopped(acc(), 2000, '2027-01-04'), false);
+    assert.equal(simFeeStopped(acc(), 0, '2027-01-03'), false);
+    assert.equal(simFeeStopped(acc({ sim_fee_waived: true }), 0, '2027-01-04'), false);
+    assert.equal(simFeeCovered(acc(), 2000), true);
   });
 });

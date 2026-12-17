@@ -72,7 +72,15 @@ Every approved school or club gets **one class code** for the MakeX simulators o
 - The simulators record each day of use of a class code in `reg_sim_use` with an empty `student_id`.
 - **The simulator fee is USD 20 per school or club in all cases.** If the club registers students, it is deducted from its registration fees; if not, it is the price of simulator access. The club sees this on its Fees & payments tab, on the waiting screen before approval, and in the approval WhatsApp message.
 - So the total of an approved or suspended school or club is never under USD 20: with no student, `Total to pay` is USD 20.00 (note "The simulator fee: no student registered yet."); with priced fees under USD 20, the line **Rest of the simulator fee** makes up the difference. Fees of USD 20 or more are unchanged (the USD 20 is part of them). A verified USD 20 then reads "Paid in full", not "Overpaid". Your Summary adds the same line to its totals. The organiser's own account with the fee waived counts no fee. Registrations that all wait for a price still read "To be announced".
-- Until the last day to pay the fee (within 7 days of approval), the Fees & payments tab names that day; once it has passed, or USD 20 or more is verified, the tab gives only the rule.
+- Until the last day to pay the fee (7 days after approval, never before Sunday 3 January 2027), the Fees & payments tab names that day; once it has passed, or USD 20 or more is verified, the tab gives only the rule. See **Simulator fee: reminder and pause** below.
+
+### Simulator fee: reminder and pause
+
+- **The rule.** An approved school or club has 7 days from its approval to pay the simulator fee (USD 20). From day 5 its portal shows an amber reminder above the tabs, with the last day and the day its codes are paused. From day 7 (the stop day), while less than USD 20 is verified for it (the payments you record included), its class code and its students' codes are paused: the simulators say "This code is paused for now. Your teacher can fix it." (never a word about money), and its portal shows a red notice.
+- **No pause before Monday 4 January 2027.** A club approved before 28 December 2026 has until Sunday 3 January 2027. Its reminder still shows from its day 5, so the clubs approved by 15 December see it as soon as this change is live.
+- **To reopen the codes,** verify their receipt (Payments tab) or record the money they paid you (Accounts → **Record a payment**), until USD 20 or more is verified. There is nothing else to press: the codes work again the next time a simulator page is opened or the code is typed. A receipt that waits to be verified does not hold off the pause: verify receipts quickly around the stop days.
+- **Accounts tab:** the fee line under the name says "not paid yet, last day …", then "not paid, last day was … (codes paused)", or "receipt to verify (codes paused)". **Fee reminder**, next to **Record a payment**, is there for an approved club that has not paid and has no receipt waiting that makes up the fee: it opens WhatsApp with the reminder before the stop day, and with the "codes paused" text from the stop day.
+- Your own account (fee waived) is never paused. A suspended account stays paused as before, whatever it paid. If the portal cannot read a club's payments (a database error), its codes keep working.
 
 ### Verifying payments
 
