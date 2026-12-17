@@ -175,11 +175,12 @@ export default function PaymentsTab({ data, reload, notify }: {
   const noPrice = s === null || w === null || (s.due_cents === 0 && s.unpriced_students > 0);
   // Step 2A: registrations that all wait for a price still owe the simulator fee, and the codes are paused from the stop day
   // while it is not verified, so the line names the fee and its last day rather than "wait for the prices" (review of
-  // step 2A), unless the receipts sent make it up. The rest of the amount comes with the prices.
+  // step 2A), unless what is verified or waiting to be verified (receipts and recorded payments) makes it up. The rest of
+  // the amount comes with the prices.
   const feeFirst = s !== null && simFeeCentsOf(data.account) > 0 && s.verified_cents + s.pending_cents < SIM_FEE_CENTS;
   const lastDay = simFeeLastDay(data.account);
   const feeSoFar = s !== null && s.verified_cents > 0 ? ` (${formatMoney(s.verified_cents, currency)} verified so far)` : '';
-  const feeLine = `The simulator fee of ${formatMoney(SIM_FEE_CENTS, currency)} is to pay `
+  const feeLine = `The simulator fee of ${formatMoney(SIM_FEE_CENTS, currency)} is due `
     + `${today <= lastDay ? `by ${formatDayLong(lastDay)}` : 'now'}${feeSoFar}. The rest of the amount to pay will appear here `
     + 'when MakeX Lebanon sets the prices.';
   const firstLine = noPrice || w === null ? (feeFirst ? feeLine : S.noPrice) : `${w.leftLabel}: ${w.left}`;

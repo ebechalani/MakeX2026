@@ -133,9 +133,10 @@ export type SimFeeClock = Pick<Account, 'sim_fee_stop_on' | 'status_changed_at' 
 
 /**
  * The account's own stop day, 7 days after its approval: the date written at approval, or, when that write failed (null),
- * the stop day of an approval on the Beirut day of its last status change (the approval), else of its sign-up.
+ * the stop day of an approval on the Beirut day of its last status change (the approval), else of its sign-up. Route 16
+ * writes that day before any new status replaces the last status change, so that it stays the approval.
  */
-function ownStopDay(a: SimFeeClock): string {
+export function ownStopDay(a: SimFeeClock): string {
   if (a.sim_fee_stop_on !== null) return a.sim_fee_stop_on;
   const at = new Date(a.status_changed_at ?? a.created_at);
   return simFeeStopOn(Number.isNaN(at.getTime()) ? SIM_FEE_START_FLOOR : todayIn(at));

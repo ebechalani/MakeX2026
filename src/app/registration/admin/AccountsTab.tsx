@@ -8,7 +8,7 @@
 // paid it, "Fee reminder": a WhatsApp text, before its stop day the reminder, then that its codes are paused (step 2A).
 // While its codes are paused for the fee, its approval and suspension texts say so too (statusMessage).
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { WA, classCodeMessage, formatDate, formatDateTime, formatPhone, formatSimCode } from '@/lib/registration/format';
+import { WA, classCodeMessage, formatDate, formatDateTime, formatPhone, formatSimCode, type SuspendedFee } from '@/lib/registration/format';
 import {
   phoneSearchDigits, searchMatches, simFeeCentsOf, simFeeCovered, simFeeLastDay, simFeeMayStop, simFeeStopDay, simFeeStopped,
 } from '@/lib/registration/logic';
@@ -34,7 +34,7 @@ export type AccountsView = { filter: Filter; query: string };
 /** The first view (design 5.4): "Pending" while sign-ups wait, else "All". */
 export const firstAccountsView = (d: AdminOverview): AccountsView =>
   ({ filter: d.accounts.some((a) => a.status === 'pending') ? 'pending' : 'all', query: '' });
-type Action = 'approve' | 'reject' | 'suspend' | 'reactivate';
+export type Action = 'approve' | 'reject' | 'suspend' | 'reactivate';
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' }, { id: 'pending', label: 'Pending' }, { id: 'approved', label: 'Approved' },
@@ -92,23 +92,48 @@ export function suspendConfirm(org: string, classCode = true): string {
 
 /**
  * The WhatsApp text that goes with an account's status (a pending account has none). `reactivated`: the text right after
- * Reactivate, which does not ask for the simulator fee again (see WA.approved). `classCode`: whether the database has class
- * codes (data.class_codes !== null), so that no text promises one (review P4). `verifiedCents`: what is verified for the
- * account (its statement; 0 without one). While its codes are paused for the simulator fee (step 2A, simFeeStopped: from
- * its stop day with less than USD 20 verified), the approval text says that they stay paused until the fee is verified,
- * and the suspension text that they come back with the account and the fee, so that neither promises them with the
- * account alone (review of step 2A).
+ * Reactivate, which does not ask for the simulator fee again (see WA.approved) unless it is still owed. `classCode`: whether
+ * the database has class codes (data.class_codes !== null), so that no text promises one (review P4). `s`: what is verified
+ * and waiting for the account (its statement; null: nothing). The simulator fee (step 2A), so that no text promises the
+ * codes with the account alone (review of step 2A):
+ * - while the codes are paused for it (simFeeStopped: from the stop day, less than USD 20 verified), the approval text says
+ *   that they stay paused until it is verified (or until the receipt sent is verified), and the suspension text that they
+ *   come back with the account and the fee;
+ * - before the stop day, while it is not covered, the suspension text names the last day and the stop day, and so does the
+ *   text after Reactivate unless the receipts waiting to be verified make the fee up (those are for you to verify);
+ * - a suspended account without its date on the row (a failed write) gets 7 days from its reactivation (route 16), so its
+ *   suspension text says nothing about the fee.
  */
 export function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['window'], currency: string, classCode: boolean,
-  verifiedCents: number, reactivated = false): string | null {
-  const feePaused = simFeeStopped(a, verifiedCents, w.today);
+  s: Pick<Statement, 'verified_cents' | 'pending_cents'> | null, reactivated = false): string | null {
+  const verified = s?.verified_cents ?? 0;
+  const sent = verified + (s?.pending_cents ?? 0) >= SIM_FEE_CENTS;
+  const owed = !simFeeCovered(a, verified);
+  const paused = simFeeStopped(a, verified, w.today);
   if (a.status === 'approved') {
     const text = WA.approved(a, origin, w, currency, reactivated ? null : simFeeLastDay(a), classCode);
-    return feePaused ? `${text} ${WA.simFeeStillPaused(currency, verifiedCents, classCode)}` : text;
+    if (paused) return `${text} ${WA.simFeeStillPaused(currency, verified, sent, classCode)}`;
+    if (reactivated && owed && !sent) {
+      return `${text} ${WA.simFeeDue(currency, verified, simFeeLastDay(a), simFeeStopDay(a), classCode)}`;
+    }
+    return text;
   }
   if (a.status === 'rejected') return WA.rejected(a);
-  if (a.status === 'suspended') return WA.suspended(a, classCode, feePaused);
+  if (a.status === 'suspended') {
+    const fee: SuspendedFee | null = !owed || a.sim_fee_stop_on === null ? null : paused ? { paused: true }
+      : { paused: false, currency, lastDay: simFeeLastDay(a), stopDay: simFeeStopDay(a) };
+    return WA.suspended(a, classCode, fee);
+  }
   return null;
+}
+
+/**
+ * The WhatsApp text offered right after an action on an account (act): the text of its new status, with what is verified
+ * and waiting for it in the overview loaded before the action (the action changes neither).
+ */
+export function actionMessage(updated: Account, data: AdminOverview, action: Action, origin: string): string | null {
+  return statusMessage(updated, origin, data.window, data.settings.currency, data.class_codes !== null, statementOf(data, updated.id),
+    action === 'reactivate');
 }
 
 /**
@@ -116,13 +141,19 @@ export function statusMessage(a: Account, origin: string, w: AdminTabProps['data
  * verified, recorded payments included), a receipt waiting to be verified, by its last day (only what is verified counts
  * at the stop day), or not paid with its last day. From its stop day (step 2A, never before 4 January 2027) a fee that is
  * not covered adds "(codes paused)": the simulators pause the codes until USD 20 or more is verified (a suspended
- * account's codes are paused anyway).
+ * account's codes are paused anyway). A suspended account without its date on the row (a failed write) gets 7 days from
+ * its reactivation (route 16), so its line names no day.
  */
 export function simFeeLine(a: Account, s: Pick<Statement, 'verified_cents' | 'pending_cents'> | null, today: string):
   { text: string; tone: 'none' | 'paid' | 'wait' | 'late' } {
   const verified = s?.verified_cents ?? 0;
   if (simFeeCentsOf(a) === 0) return { text: 'Simulator fee: none', tone: 'none' };
   if (simFeeCovered(a, verified)) return { text: 'Simulator fee: paid', tone: 'paid' };
+  if (a.status === 'suspended' && a.sim_fee_stop_on === null) {
+    return verified + (s?.pending_cents ?? 0) >= SIM_FEE_CENTS
+      ? { text: 'Simulator fee: receipt to verify', tone: 'wait' }
+      : { text: 'Simulator fee: not paid yet (7 days from its reactivation)', tone: 'wait' };
+  }
   const paused = simFeeMayStop(a, today);
   const lastDay = simFeeLastDay(a);
   if (verified + (s?.pending_cents ?? 0) >= SIM_FEE_CENTS) {
@@ -290,8 +321,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
     notify({
       text: DONE_TEXT[action](updated.org_name),
       phone: updated.phone,
-      whatsapp: statusMessage(updated, origin, data.window, data.settings.currency, data.class_codes !== null,
-        statementOf(data, a.id)?.verified_cents ?? 0, action === 'reactivate') ?? undefined,
+      whatsapp: actionMessage(updated, data, action, origin) ?? undefined,
     });
     void reload();
   }
@@ -361,8 +391,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
                 const warnings = a.status === 'pending' ? sameContact(a, data.accounts) : [];
                 const owes = a.status === 'approved' || a.status === 'suspended';
                 const statement = owes ? statementOf(data, a.id) : null;
-                const message = statusMessage(a, origin, data.window, data.settings.currency, data.class_codes !== null,
-                  statement?.verified_cents ?? 0);
+                const message = statusMessage(a, origin, data.window, data.settings.currency, data.class_codes !== null, statement);
                 const fee = owes ? simFeeLine(a, statement, data.window.today) : null;
                 const feeMessage = owes
                   ? simFeeMessage(a, statement, origin, data.settings.currency, data.window.today, data.class_codes !== null) : null;

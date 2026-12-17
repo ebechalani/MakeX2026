@@ -68,8 +68,10 @@ export function simFeeNotice(data: SchoolDashboard): { tone: 'info' | 'warning' 
     return { tone: 'error', text: `${Codes} are paused until MakeX Lebanon verifies the receipt you sent for the simulator fee `
       + `(${fee}). ${students}` };
   }
-  return { tone: 'error', text: `${Codes} are paused: the simulator fee of ${fee} was not paid by ${last}${paid}. They work again `
-    + `as soon as MakeX Lebanon verifies your payment. ${where} ${students}` };
+  // "is not verified as paid": a club whose receipt was rejected, or whose cash is not recorded yet, did pay, and a payment
+  // verified by the last day can be reversed later (review of step 2A).
+  return { tone: 'error', text: `${Codes} are paused: the simulator fee (${fee}) is not verified as paid${paid}, and its last `
+    + `day, ${last}, has passed. They work again as soon as MakeX Lebanon verifies your payment. ${where} ${students}` };
 }
 
 export default function FeesSummary({ data }: { data: SchoolDashboard }) {
