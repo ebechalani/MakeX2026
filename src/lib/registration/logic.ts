@@ -153,9 +153,9 @@ export function simFeeLastDay(a: SimFeeClock): string {
 }
 
 /**
- * The first day of the reminder on the club's page: day 5 after the approval, 2 days before its own stop day. For a club
- * approved before 15 December 2026 that day is already past: the reminder shows from the release of step 2A, and names the
- * stop day of 4 January 2027.
+ * The first day of the reminder on the club's page: day 5 after the approval, 2 days before its own stop day. For the clubs
+ * approved by 12 December 2026 (their row says 19 December) that day is 17 December: they see the reminder as soon as step
+ * 2A is live, with the stop day of 4 January 2027.
  */
 export function simFeeReminderFrom(a: SimFeeClock): string {
   return addDays(ownStopDay(a), -2);

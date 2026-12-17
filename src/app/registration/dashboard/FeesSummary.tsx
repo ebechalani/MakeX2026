@@ -33,12 +33,14 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 /**
  * The simulator fee notice above the tabs of the club's page (step 2A), while less than USD 20 is verified (recorded
- * payments included). From day 5 after the approval (simFeeReminderFrom) to the last day: an amber reminder with the last
- * day and the day the codes are paused, unless the receipts sent and not verified yet make up the fee (the organiser has
- * them to verify). From the stop day (never before 4 January 2027): a red notice that the codes are paused until the
- * payment is verified, as the simulator check answers (server/simulator.ts). Null for the organiser's account (no fee).
+ * payments included). The simulator check counts only what is verified (server/simulator.ts), so every notice makes the
+ * verification the condition. From day 5 after the approval (simFeeReminderFrom) to the last day: an amber reminder with
+ * the last day and the day the codes are paused if the payment is not verified by then, which asks for the receipt early;
+ * once the receipts sent and not verified yet make up the fee, a blue note that they wait to be verified, with the same two
+ * days. From the stop day (never before 4 January 2027): a red notice that the codes are paused until the payment is
+ * verified. Null for the organiser's account (no fee).
  */
-export function simFeeNotice(data: SchoolDashboard): { tone: 'warning' | 'error'; text: string } | null {
+export function simFeeNotice(data: SchoolDashboard): { tone: 'info' | 'warning' | 'error'; text: string } | null {
   const s = data.statement;
   const a = data.account;
   const today = data.window.today;
@@ -48,20 +50,26 @@ export function simFeeNotice(data: SchoolDashboard): { tone: 'warning' | 'error'
   const sent = s.verified_cents + s.pending_cents >= SIM_FEE_CENTS;
   const codes = data.class_code !== null ? "your class code and your students' simulator codes" : "your students' simulator codes";
   const paid = s.verified_cents > 0 ? ` (${money(s.verified_cents)} verified so far)` : '';
+  const last = formatDayLong(simFeeLastDay(a));
   const where = 'The payment details are in the Fees & payments tab; send your receipt there.';
   const students = 'On the simulators, your students see "This code is paused for now".';
   if (!simFeeStopped(a, s.verified_cents, today)) {
-    if (sent) return null;
-    return { tone: 'warning', text: `Simulator fee: ${fee} to pay by ${formatDayLong(simFeeLastDay(a))}${paid}. If it is not paid by `
-      + `then, ${codes} are paused from ${formatDayLong(simFeeStopDay(a))} until MakeX Lebanon verifies your payment. ${where}` };
+    const stop = formatDayLong(simFeeStopDay(a));
+    if (sent) {
+      return { tone: 'info', text: `Your payment is waiting to be verified by MakeX Lebanon. If the simulator fee (${fee}) is not `
+        + `verified by ${last}, ${codes} are paused from ${stop} until it is.` };
+    }
+    return { tone: 'warning', text: `Simulator fee: ${fee} to pay by ${last}${paid}. If your payment is not verified by then, ${codes} `
+      + `are paused from ${stop} until MakeX Lebanon verifies it. The payment details are in the Fees & payments tab: send your `
+      + 'receipt there early, so that it can be verified in time.' };
   }
   const Codes = codes.charAt(0).toUpperCase() + codes.slice(1);
   if (sent) {
     return { tone: 'error', text: `${Codes} are paused until MakeX Lebanon verifies the receipt you sent for the simulator fee `
       + `(${fee}). ${students}` };
   }
-  return { tone: 'error', text: `${Codes} are paused: the simulator fee of ${fee} was not paid by ${formatDayLong(simFeeLastDay(a))}${
-    paid}. They work again as soon as MakeX Lebanon verifies your payment. ${where} ${students}` };
+  return { tone: 'error', text: `${Codes} are paused: the simulator fee of ${fee} was not paid by ${last}${paid}. They work again `
+    + `as soon as MakeX Lebanon verifies your payment. ${where} ${students}` };
 }
 
 export default function FeesSummary({ data }: { data: SchoolDashboard }) {

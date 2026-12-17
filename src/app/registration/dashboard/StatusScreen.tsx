@@ -4,6 +4,7 @@
 // "Check again" always answers: the server's error, or the time of a check that found no change.
 import { useState, type ReactNode } from 'react';
 import { SIM_FEE_USE, formatDateTime, formatMoney, formatPhone } from '@/lib/registration/format';
+import { simFeeMayStop } from '@/lib/registration/logic';
 import { SIM_FEE_CENTS, type AccountStatus, type SchoolDashboard } from '@/lib/registration/types';
 import { CategoryGuide, Notice, cls } from '../ui';
 
@@ -57,7 +58,13 @@ export default function StatusScreen({ data, onReload, onLogout, loadError, logo
     );
   } else {
     title = 'Account suspended';
-    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Your students' simulator codes are paused until it is active again. Please contact MakeX Lebanon${contactEnd}`}</p>;
+    // Step 2A: from its stop day, the codes of a club whose simulator fee is not verified stay paused once the account is
+    // active again. A suspended account gets no statement (route 4), so the screen says it as a condition: the fee may be
+    // verified already.
+    const fee = simFeeMayStop(account, data.window.today)
+      ? ` If the simulator fee (${formatMoney(SIM_FEE_CENTS, settings.currency)}) is not verified yet, they stay paused after that until it is.`
+      : '';
+    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Your students' simulator codes are paused until it is active again.${fee} Please contact MakeX Lebanon${contactEnd}`}</p>;
   }
 
   async function check() {

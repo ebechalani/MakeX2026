@@ -8,17 +8,21 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement as h } from 'react';
-import AccountsTab, { simFeeMessage } from '@/app/registration/admin/AccountsTab';
+import AccountsTab, { simFeeMessage, statusMessage } from '@/app/registration/admin/AccountsTab';
 import { POST as simulatorCheckPOST } from '@/app/api/registration/simulator/check/route';
 import { POST as studentsPOST } from '@/app/api/registration/students/route';
 import { simFeeNotice } from '@/app/registration/dashboard/FeesSummary';
+import PaymentsTab from '@/app/registration/dashboard/PaymentsTab';
+import StatusScreen from '@/app/registration/dashboard/StatusScreen';
 import { WA } from '@/lib/registration/format';
 import { resetDemoStore } from '@/lib/registration/server/get-store';
 import type { MemoryStore } from '@/lib/registration/server/memory-store';
 import { checkSimulatorCode } from '@/lib/registration/server/simulator';
 import type { Payment, PaymentMethod, Student } from '@/lib/registration/types';
-import { approve, demo, jsonReq, quietly, resetRouteEnv, runtimeSimulatorSecret, signUp, simulatorReq, type SignedUp } from './helpers';
-import { account, adminOverview, noop, payment, render, resolved, schoolDashboard, textOf } from './page-fixtures';
+import {
+  approve, demo, jsonReq, quietly, resetRouteEnv, runtimeSimulatorSecret, setStatus, signUp, simulatorReq, type SignedUp,
+} from './helpers';
+import { account, adminOverview, categories, noop, payment, render, resolved, schoolDashboard, student, textOf } from './page-fixtures';
 
 beforeEach(() => resetRouteEnv());
 
@@ -177,6 +181,46 @@ describe('step 2A: the simulator check pauses the codes of a club whose fee is n
     assert.equal(await checkSimulatorCode(store, kid.sim_code, GAME, beirut('2027-01-17', '00:00')), 'paused');
   });
 
+  test('a club that signed up before the simulator sign-up (no consent recorded) is paused all the same, and records no use', async () => {
+    const store = demo();
+    const c = await club('2026-12-19');
+    const student = store.students.bySimCode;
+    const owner = store.classCodes.owner;
+    store.students.bySimCode = async (code) => {
+      const o = await student.call(store.students, code);
+      return o && { ...o, account: { ...o.account, sim_consent_at: null } };
+    };
+    store.classCodes.owner = async (code) => {
+      const o = await owner.call(store.classCodes, code);
+      return o && { ...o, account: { ...o.account, sim_consent_at: null } };
+    };
+    try {
+      const rowsBefore = store.simUseRows().length;
+      for (const code of [c.student, c.cls]) {
+        assert.equal(await checkSimulatorCode(store, code, GAME, beirut('2027-01-04', '00:00')), 'paused');
+      }
+      await store.payments.record(recorded(c.s.id, 2000), new Date());
+      for (const code of [c.student, c.cls]) {
+        assert.equal(await checkSimulatorCode(store, code, GAME, beirut('2027-01-04', '09:00')), 'ok');
+      }
+      assert.equal(store.simUseRows().length, rowsBefore, 'no consent: no use row, paused or not');
+    } finally {
+      store.students.bySimCode = student;
+      store.classCodes.owner = owner;
+    }
+  });
+
+  test('Reactivate after the stop day does not lift the fee pause: the codes come back once USD 20 is verified', async () => {
+    const store = demo();
+    const c = await club('2026-12-19');
+    assert.equal((await setStatus(c.s.id, 'suspended')).status, 200);
+    assert.equal((await setStatus(c.s.id, 'approved')).status, 200, 'Reactivate (route 16)');
+    assert.equal((await store.accounts.byId(c.s.id))?.sim_fee_stop_on, '2026-12-19', 'Reactivate keeps the date');
+    assert.equal(await checkSimulatorCode(store, c.cls, GAME, beirut('2027-01-06')), 'paused');
+    await store.payments.record(recorded(c.s.id, 2000), new Date());
+    assert.equal(await checkSimulatorCode(store, c.cls, GAME, beirut('2027-01-06')), 'ok');
+  });
+
   test('a failed read of the payments: the class plays ("ok", with its use row) and the log line names no code', async () => {
     const store = demo();
     const c = await club();
@@ -244,21 +288,40 @@ describe('step 2A: the club\'s page', () => {
   const WHERE = 'The payment details are in the Fees & payments tab; send your receipt there.';
   const STUDENTS = 'On the simulators, your students see "This code is paused for now".';
 
-  test('the reminder from day 5 (from the release for the clubs approved by 15 December) to the last day, with the two dates', () => {
+  test('the reminder from day 5 (17 December for the clubs approved by 12 December) to the last day, with the two dates', () => {
     assert.equal(simFeeNotice(on('2026-12-16', dash())), null, 'before day 5');
-    const remind = { tone: 'warning', text: 'Simulator fee: USD 20.00 to pay by Sunday 3 January 2027. If it is not paid by then, your class '
-      + "code and your students' simulator codes are paused from Monday 4 January 2027 until MakeX Lebanon verifies your payment. " + WHERE };
+    const remind = { tone: 'warning', text: 'Simulator fee: USD 20.00 to pay by Sunday 3 January 2027. If your payment is not verified by '
+      + "then, your class code and your students' simulator codes are paused from Monday 4 January 2027 until MakeX Lebanon verifies "
+      + 'it. The payment details are in the Fees & payments tab: send your receipt there early, so that it can be verified in time.' };
     assert.deepEqual(simFeeNotice(on('2026-12-17', dash())), remind);
     assert.deepEqual(simFeeNotice(on('2027-01-03', dash())), remind);
     assert.ok(simFeeNotice(on('2026-12-17', dash({ classCode: null })))?.text.includes(
       "by then, your students' simulator codes are paused from"), 'no class code in the database');
     const part = simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 800, status: 'verified' })] })));
-    assert.ok(part?.text.startsWith('Simulator fee: USD 20.00 to pay by Sunday 3 January 2027 (USD 8.00 verified so far). If it is'), part?.text);
-    // receipts sent that make up the fee: they are for the organiser to verify, so nothing before the stop day
-    assert.equal(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 2000 })] }))), null);
-    assert.equal(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 1000, status: 'verified' }),
-      payment(2, 1, { amount_cents: 1000 })] }))), null);
-    assert.ok(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 1999 })] }))), 'USD 19.99 sent: still the reminder');
+    assert.ok(part?.text.startsWith('Simulator fee: USD 20.00 to pay by Sunday 3 January 2027 (USD 8.00 verified so far). If your '
+      + 'payment is not verified by then'), part?.text);
+    assert.equal(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 1999 })] })))?.tone, 'warning',
+      'USD 19.99 sent: still the reminder');
+  });
+
+  test('a club approved on 13 December (row 20 December): its reminder from 18 December, not on 17 December', () => {
+    const d = (today: string) => on(today, schoolDashboard({ account: account(1, { sim_fee_stop_on: '2026-12-20' }), classCode: 'TESTC2AS' }));
+    assert.equal(simFeeNotice(d('2026-12-17')), null);
+    assert.equal(simFeeNotice(d('2026-12-18'))?.tone, 'warning');
+    assert.ok(simFeeNotice(d('2026-12-18'))?.text.startsWith('Simulator fee: USD 20.00 to pay by Sunday 3 January 2027.'));
+  });
+
+  test('receipts sent that make up the fee: a blue note up to the last day that they wait to be verified, with the two days', () => {
+    const waiting = { tone: 'info', text: 'Your payment is waiting to be verified by MakeX Lebanon. If the simulator fee (USD 20.00) is not '
+      + "verified by Sunday 3 January 2027, your class code and your students' simulator codes are paused from Monday 4 January 2027 "
+      + 'until it is.' };
+    assert.deepEqual(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 2000 })] }))), waiting);
+    assert.deepEqual(simFeeNotice(on('2027-01-03', dash({ payments: [payment(1, 1, { amount_cents: 2000 })] }))), waiting, 'the last day');
+    assert.deepEqual(simFeeNotice(on('2026-12-20', dash({ payments: [payment(1, 1, { amount_cents: 1000, status: 'verified' }),
+      payment(2, 1, { amount_cents: 1000 })] }))), waiting, 'USD 10 verified and USD 10 waiting');
+    assert.equal(simFeeNotice(on('2026-12-16', dash({ payments: [payment(1, 1, { amount_cents: 2000 })] }))), null, 'before day 5');
+    assert.ok(simFeeNotice(on('2026-12-20', dash({ classCode: null, payments: [payment(1, 1, { amount_cents: 2000 })] })))?.text.endsWith(
+      "verified by Sunday 3 January 2027, your students' simulator codes are paused from Monday 4 January 2027 until it is."));
   });
 
   test('from the stop day: the red notice that the codes are paused until the payment is verified', () => {
@@ -272,6 +335,8 @@ describe('step 2A: the club\'s page', () => {
     assert.ok(simFeeNotice(on('2027-01-04', dash({ classCode: null })))?.text.startsWith("Your students' simulator codes are paused: "));
     assert.ok(simFeeNotice(on('2027-01-04', dash({ payments: [payment(1, 1, { amount_cents: 1500, status: 'verified' })] })))?.text.includes(
       'was not paid by Sunday 3 January 2027 (USD 15.00 verified so far). They work again'));
+    assert.deepEqual(simFeeNotice(on('2027-01-04', dash({ payments: [payment(1, 1, { amount_cents: 500 })] }))), paused,
+      'a receipt of USD 5 waiting does not make up the fee');
   });
 
   test('nothing once USD 20 or more is verified (recorded payments included), and nothing for the organiser\'s account', () => {
@@ -286,8 +351,8 @@ describe('step 2A: the club\'s page', () => {
   test('a club approved on 13 January: its own day 5 and stop day', () => {
     const later = (today: string) => on(today, schoolDashboard({ account: account(1, { sim_fee_stop_on: '2027-01-20' }), classCode: 'TESTC2AS' }));
     assert.equal(simFeeNotice(later('2027-01-17')), null);
-    assert.ok(simFeeNotice(later('2027-01-18'))?.text.startsWith('Simulator fee: USD 20.00 to pay by Tuesday 19 January 2027. If it is not '
-      + "paid by then, your class code and your students' simulator codes are paused from Wednesday 20 January 2027 until"));
+    assert.ok(simFeeNotice(later('2027-01-18'))?.text.startsWith('Simulator fee: USD 20.00 to pay by Tuesday 19 January 2027. If your payment '
+      + "is not verified by then, your class code and your students' simulator codes are paused from Wednesday 20 January 2027 until"));
     assert.equal(simFeeNotice(later('2027-01-20'))?.tone, 'error');
   });
 
@@ -296,6 +361,28 @@ describe('step 2A: the club\'s page', () => {
     assert.ok(page.includes('const feeBanner = simFeeNotice(data);'));
     const fee = page.indexOf('{feeBanner && <Notice tone={feeBanner.tone} live={false}>');
     assert.ok(fee > 0 && fee < page.indexOf('{banner && <Notice') && page.indexOf('{banner && <Notice') < page.indexOf('<Tabs name="school"'));
+    assert.equal(page.indexOf('<span className="break-words">{feeBanner.text}</span></Notice>}'),
+      fee + '{feeBanner && <Notice tone={feeBanner.tone} live={false}>'.length, 'the text of the notice inside it');
+  });
+
+  test('How to pay names the simulator fee while no registration has a price (its codes are paused from the stop day all the same)', () => {
+    const howToPay = (d: ReturnType<typeof schoolDashboard>) =>
+      /<h2 class="[^"]*">How to pay<\/h2><p class="mt-2 text-sm text-white\/80">([^<]*)<\/p>/.exec(
+        render(h(PaymentsTab, { data: d, reload: async () => null, notify: noop })))?.[1];
+    const unpriced = (opts: Parameters<typeof schoolDashboard>[0] = {}) =>
+      dash({ cats: categories(), students: [student(1, 1, 'drone'), student(2, 1, 'drone')], ...opts });
+    const byLast = 'The simulator fee of USD 20.00 is to pay by Sunday 3 January 2027. The rest of the amount to pay will appear here when '
+      + 'MakeX Lebanon sets the prices.';
+    assert.equal(howToPay(on('2026-12-20', unpriced())), byLast);
+    assert.equal(howToPay(on('2027-01-03', unpriced())), byLast, 'the last day');
+    assert.equal(howToPay(on('2027-01-05', unpriced({ payments: [payment(1, 1, { amount_cents: 500, status: 'verified' })] }))),
+      'The simulator fee of USD 20.00 is to pay now (USD 5.00 verified so far). The rest of the amount to pay will appear here when '
+      + 'MakeX Lebanon sets the prices.');
+    const wait = 'The prices are not set yet. The amount to pay will appear here when MakeX Lebanon sets them.';
+    assert.equal(howToPay(on('2026-12-20', unpriced({ payments: [payment(1, 1, { amount_cents: 2000 })] }))), wait, 'a receipt makes it up');
+    assert.equal(howToPay(on('2026-12-20', unpriced({ payments: [payment(1, 1, { amount_cents: 2000, status: 'verified' })] }))), wait);
+    assert.equal(howToPay(on('2026-12-20', schoolDashboard({ account: account(1, { sim_fee_waived: true }), cats: categories(),
+      students: [student(1, 1, 'drone')] }))), wait, "the organiser's account");
   });
 });
 
@@ -304,18 +391,34 @@ describe('step 2A: the organiser\'s Accounts tab and WhatsApp texts', () => {
   test('the reminder and the "codes paused" texts', () => {
     const a = account(1);
     assert.equal(WA.simFeeReminder(a, ORIGIN, 'USD', 0, '2027-01-03', '2027-01-04'), 'Hello Rana Testperson, a reminder from MakeX '
-      + 'Lebanon: the simulator fee of Test School 1 is USD 20.00, to pay by Sunday 3 January 2027. If it is not paid by then, your class '
-      + "code and your students' simulator codes are paused from Monday 4 January 2027 until your payment is verified. If you register "
+      + 'Lebanon: the simulator fee of Test School 1 is USD 20.00, to pay by Sunday 3 January 2027. If your payment is not verified by then, '
+      + "your class code and your students' simulator codes are paused from Monday 4 January 2027 until it is. If you register "
       + 'students, it is deducted from your registration fees; if not, it is the price of simulator access. The payment details are in '
-      + `the Fees & payments tab of your team portal (${ORIGIN}/registration/login), where you can send the receipt. Thank you. MakeX Lebanon`);
-    assert.ok(WA.simFeeReminder(a, ORIGIN, 'EUR', 800, '2027-01-03', '2027-01-04', false).includes(
-      "is EUR 20.00 (EUR 8.00 verified so far), to pay by Sunday 3 January 2027. If it is not paid by then, your students' simulator codes"));
+      + `the Fees & payments tab of your team portal (${ORIGIN}/registration/login), where you can send the receipt. Please send it `
+      + 'early, so that it can be verified in time. Thank you. MakeX Lebanon');
+    assert.ok(WA.simFeeReminder(a, ORIGIN, 'EUR', 800, '2027-01-03', '2027-01-04', false).includes("is EUR 20.00 (EUR 8.00 verified so "
+      + "far), to pay by Sunday 3 January 2027. If your payment is not verified by then, your students' simulator codes"));
     assert.equal(WA.simFeePaused(a, ORIGIN, 'USD', 0, '2027-01-03'), 'Hello Rana Testperson, the simulator fee of Test School 1 '
       + "(USD 20.00) was not paid by Sunday 3 January 2027, so your class code and your students' simulator codes are paused. They work "
       + `again as soon as your payment is verified. The payment details are in the Fees & payments tab of your team portal (${ORIGIN}`
       + '/registration/login), where you can send the receipt. Thank you. MakeX Lebanon');
     assert.ok(WA.simFeePaused(a, ORIGIN, 'USD', 1500, '2027-01-03', false).includes(
       "was not paid by Sunday 3 January 2027 (USD 15.00 verified so far), so your students' simulator codes are paused."));
+  });
+
+  test('the approval WhatsApp text of a row names the last day of the club page (never before 3 January 2027)', () => {
+    const status = (acc: ReturnType<typeof account>, today: string) => {
+      const data = adminOverview([acc], [], []);
+      const html = render(h(AccountsTab, { reload: resolved, notify: noop, view: { filter: 'all' as const, query: '' }, onView: noop,
+        data: { ...data, window: { ...data.window, today } } }));
+      const m = /href="https:\/\/wa\.me\/\d+\?text=([^"]*)"[^>]*>WhatsApp<\/a>/.exec(html);
+      return decodeURIComponent((m?.[1] ?? '').replace(/&#x27;/g, "'").replace(/&amp;/g, '&'));
+    };
+    assert.ok(status(account(1, { sim_fee_stop_on: '2026-12-19' }), '2026-12-20').includes('to pay by Sunday 3 January 2027.'));
+    assert.equal(status(account(1, { sim_fee_stop_on: '2026-12-19' }), '2027-01-04').includes('to pay by'), false, 'past: left out');
+    assert.ok(status(account(1, { sim_fee_stop_on: '2027-01-12' }), '2027-01-05').includes('to pay by Monday 11 January 2027.'));
+    // no date on the row (the write failed at approval): 7 days from the Beirut day of the approval
+    assert.ok(status(account(1, { status_changed_at: '2027-01-10T08:00:00Z' }), '2027-01-10').includes('to pay by Saturday 16 January 2027.'));
   });
 
   test('simFeeMessage: only for an approved club that has not paid and has no receipt waiting that makes up the fee', () => {
@@ -330,6 +433,53 @@ describe('step 2A: the organiser\'s Accounts tab and WhatsApp texts', () => {
     assert.equal(simFeeMessage(a, s(500, 1500), ORIGIN, 'USD', '2027-01-04', true), null, 'a receipt to verify makes it up');
     assert.equal(simFeeMessage({ ...a, status: 'suspended' }, s(0), ORIGIN, 'USD', '2027-01-04', true), null, 'suspended');
     assert.equal(simFeeMessage({ ...a, sim_fee_waived: true }, s(0), ORIGIN, 'USD', '2027-01-04', true), null, 'waived');
+    // what is verified, the currency and the class code go into both texts
+    assert.equal(simFeeMessage(a, s(800), ORIGIN, 'EUR', '2026-12-20', false),
+      WA.simFeeReminder(a, ORIGIN, 'EUR', 800, '2027-01-03', '2027-01-04', false));
+    assert.equal(simFeeMessage(a, s(800), ORIGIN, 'EUR', '2027-01-04', false), WA.simFeePaused(a, ORIGIN, 'EUR', 800, '2027-01-03', false));
+  });
+
+  test('approval and suspension texts while the codes are paused for the fee: they do not promise the codes with the account alone', () => {
+    const a = account(1, { sim_fee_stop_on: '2026-12-19' });
+    const w = (today: string) => ({ open: true, reason: 'open' as const, closing_date: null, today });
+    const still = "Your class code and your students' simulator codes stay paused until the simulator fee (USD 20.00) is verified. The "
+      + 'payment details are in the Fees & payments tab, where you can send the receipt.';
+    assert.equal(WA.simFeeStillPaused('USD', 0), still);
+    assert.equal(WA.simFeeStillPaused('EUR', 500, false), "Your students' simulator codes stay paused until the simulator fee (EUR 20.00) "
+      + 'is verified (EUR 5.00 verified so far). The payment details are in the Fees & payments tab, where you can send the receipt.');
+    // after Reactivate (6 January, nothing verified): the approval text and the sentence
+    assert.equal(statusMessage(a, ORIGIN, w('2027-01-06'), 'USD', true, 0, true), `${WA.approved(a, ORIGIN, w('2027-01-06'), 'USD', null)} ${still}`);
+    assert.equal(statusMessage(a, ORIGIN, w('2027-01-06'), 'EUR', false, 500, true),
+      `${WA.approved(a, ORIGIN, w('2027-01-06'), 'EUR', null, false)} ${WA.simFeeStillPaused('EUR', 500, false)}`);
+    assert.equal(statusMessage(a, ORIGIN, w('2027-01-06'), 'USD', true, 0), `${WA.approved(a, ORIGIN, w('2027-01-06'), 'USD', '2027-01-03')} ${still}`,
+      'the approval text sent again');
+    // before the stop day, paid, or the organiser's account: the approval text alone
+    assert.equal(statusMessage(a, ORIGIN, w('2027-01-03'), 'USD', true, 0, true), WA.approved(a, ORIGIN, w('2027-01-03'), 'USD', null));
+    assert.equal(statusMessage(a, ORIGIN, w('2027-01-06'), 'USD', true, 2000, true), WA.approved(a, ORIGIN, w('2027-01-06'), 'USD', null));
+    const own = { ...a, sim_fee_waived: true };
+    assert.equal(statusMessage(own, ORIGIN, w('2027-01-06'), 'USD', true, 0, true), WA.approved(own, ORIGIN, w('2027-01-06'), 'USD', null));
+    // suspension
+    const off = { ...a, status: 'suspended' as const };
+    assert.ok(statusMessage(off, ORIGIN, w('2027-01-06'), 'USD', true, 0)?.includes("Your class code and your students' simulator codes are "
+      + 'paused until the account is active again and its simulator fee is verified. Please contact us.'));
+    assert.equal(statusMessage(off, ORIGIN, w('2027-01-03'), 'USD', true, 0), WA.suspended(off, true), 'before the stop day');
+    assert.equal(statusMessage(off, ORIGIN, w('2027-01-06'), 'USD', false, 2000), WA.suspended(off, false), 'paid');
+    assert.equal(WA.suspended(off, false, true), `Hello Rana Testperson, the MakeX Lebanon Registration 2027 account of Test School 1 is `
+      + "suspended. Your students' simulator codes are paused until the account is active again and its simulator fee is verified. "
+      + 'Please contact us.');
+  });
+
+  test('the suspended screen: from the stop day, the codes also wait for the simulator fee if it is not verified yet', () => {
+    const screen = (today: string, over: Partial<ReturnType<typeof account>> = {}) => {
+      const d = schoolDashboard({ account: account(1, { status: 'suspended', sim_fee_stop_on: '2026-12-19', ...over }) });
+      return textOf(render(h(StatusScreen, { data: { ...d, window: { ...d.window, today } }, onReload: async () => false,
+        onLogout: async () => true, loadError: null, logoutError: null })));
+    };
+    const plain = "is suspended. Your students' simulator codes are paused until it is active again. Please contact MakeX Lebanon";
+    assert.ok(screen('2027-01-03').includes(plain));
+    assert.ok(screen('2027-01-04').includes("is suspended. Your students' simulator codes are paused until it is active again. If the "
+      + 'simulator fee (USD 20.00) is not verified yet, they stay paused after that until it is. Please contact MakeX Lebanon'));
+    assert.ok(screen('2027-01-04', { sim_fee_waived: true }).includes(plain), "the organiser's account");
   });
 
   test('"Fee reminder" next to "Record a payment": the reminder, then the "codes paused" text from the stop day', () => {
@@ -353,6 +503,7 @@ describe('step 2A: the organiser\'s Accounts tab and WhatsApp texts', () => {
     assert.deepEqual(reminders(before), [{ phone: '96135550101', org: 'Test School 1',
       text: WA.simFeeReminder(accounts[0], '', 'USD', 0, '2027-01-03', '2027-01-04', true) }]);
     assert.ok(textOf(before).includes('Simulator fee: not paid yet, last day 3 January 2027 Record a payment Fee reminder'));
+    assert.ok(textOf(before).includes('Simulator fee: receipt to verify by 3 January 2027 Record a payment'));
     const after = tab('2027-01-04', null);
     assert.deepEqual(reminders(after).map((r) => [r.org, r.text]), [['Test School 1', WA.simFeePaused(accounts[0], '', 'USD', 0, '2027-01-03', false)]]);
     assert.ok(textOf(after).includes('Simulator fee: not paid, last day was 3 January 2027 (codes paused) Record a payment Fee reminder'));
@@ -369,9 +520,14 @@ describe('step 2A: README', () => {
       'From day 5 its portal shows an amber reminder above the tabs',
       'From day 7 (the stop day), while less than USD 20 is verified for it (the payments you record included), its class code and its '
         + "students' codes are paused",
-      '**No pause before Monday 4 January 2027.** A club approved before 28 December 2026 has until Sunday 3 January 2027.',
+      '**No pause before Monday 4 January 2027.** A club approved by 28 December 2026 has until Sunday 3 January 2027.',
+      'the clubs approved by 12 December (day 5 on 17 December) see it as soon as this change is live',
+      '(the day before its stop day: 6 days after approval, never before Sunday 3 January 2027)',
       '**To reopen the codes,** verify their receipt (Payments tab) or record the money they paid you',
       'A receipt that waits to be verified does not hold off the pause',
+      '**Verify the receipts of the last days before 00:00 (Beirut) on the stop day:**',
+      '**Reactivate does not lift the fee pause.**',
+      'unless the club\'s simulator fee is still not verified after its stop day',
       '"not paid, last day was … (codes paused)"',
       '**Fee reminder**, next to **Record a payment**',
       'Your own account (fee waived) is never paused.',

@@ -64,8 +64,9 @@ describe('recorded payments: the simulator fee state (logic and the words of a r
     assert.deepEqual(simFeeLine(account(1, { sim_fee_waived: true }), s(0), TODAY), { text: 'Simulator fee: none', tone: 'none' });
     assert.deepEqual(simFeeLine(a, s(2000), TODAY), { text: 'Simulator fee: paid', tone: 'paid' });
     assert.deepEqual(simFeeLine(a, s(12050), '2027-03-01'), { text: 'Simulator fee: paid', tone: 'paid' });
-    assert.deepEqual(simFeeLine(a, s(500, 1500), TODAY), { text: 'Simulator fee: receipt to verify', tone: 'wait' });
-    assert.deepEqual(simFeeLine(a, s(0, 12050), '2026-12-25'), { text: 'Simulator fee: receipt to verify', tone: 'wait' });
+    // a receipt that makes up the fee: to verify by the last day (only what is verified counts at the stop day)
+    assert.deepEqual(simFeeLine(a, s(500, 1500), TODAY), { text: 'Simulator fee: receipt to verify by 3 January 2027', tone: 'wait' });
+    assert.deepEqual(simFeeLine(a, s(0, 12050), '2026-12-25'), { text: 'Simulator fee: receipt to verify by 3 January 2027', tone: 'wait' });
     // step 2A: no stop before Monday 4 January 2027, so the last day of a club approved by 12 December is Sunday 3 January
     const notYet = { text: 'Simulator fee: not paid yet, last day 3 January 2027', tone: 'wait' };
     assert.deepEqual(simFeeLine(a, s(1999), TODAY), notYet);
@@ -107,13 +108,13 @@ describe('recorded payments: organiser Accounts tab', () => {
     const text = textOf(html);
     assert.ok(text.includes('Simulator fee: paid Record a payment'), text);
     assert.ok(text.includes('Simulator fee: not paid yet, last day 3 January 2027 Record a payment Fee reminder'), text);
-    assert.ok(text.includes('Simulator fee: receipt to verify Record a payment'), text);
+    assert.ok(text.includes('Simulator fee: receipt to verify by 3 January 2027 Record a payment'), text);
     assert.ok(text.includes('Simulator fee: none Record a payment'), text);
     assert.equal(text.split('Simulator fee:').length - 1, 4);
     const labels = [...html.matchAll(/aria-label="Record a payment from ([^"]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(labels, ['Test School 1', 'Test School 2', 'Test School 3', 'Test School 6']);
     assert.ok(html.includes('<span class="text-emerald-300">Simulator fee: paid</span>'));
-    assert.ok(html.includes('<span class="text-amber-300">Simulator fee: receipt to verify</span>'));
+    assert.ok(html.includes('<span class="text-amber-300">Simulator fee: receipt to verify by 3 January 2027</span>'));
     assert.ok(html.includes('<span class="text-white/60">Simulator fee: none</span>'));
   });
 
