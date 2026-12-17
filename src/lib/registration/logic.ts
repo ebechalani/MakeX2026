@@ -297,20 +297,179 @@ export function findLookalike(candidate: Pick<Student, 'first_name' | 'last_name
     && (normName(e.first_name) === first || normName(e.last_name) === last) && !sameStudent(e, candidate)) ?? null;
 }
 
-export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date'; other: Payment };
+export type PaymentLookalike = { kind: 'same_reference' | 'same_amount_date' | 'same_amount'; other: Payment };
 
-/** Organiser warnings: the same reference anywhere, or the same amount and date in one school (a reference missing or equal). */
+/**
+ * A reference without the dates and amounts a note may hold: digits joined by a slash, a dot or a comma ("18/11/2026",
+ * "USD 120.50", "1,800,000 LBP"; also the Arabic decimal and thousands signs) are not the number of a transfer. Arabic
+ * digits are 0-9.
+ */
+const withoutDatesAndAmounts = (reference: string) =>
+  toAsciiDigits(reference ?? '').replace(/[0-9]+(?:[/.,\u066B\u066C][0-9]+)+/g, ' ');
+
+/** A year standing alone in a note ("MakeX 2026"): never part of a transfer number. */
+const YEAR = /^(19|20)[0-9]{2}$/;
+
+/**
+ * The numbers of 5 digits or more that a reference holds, without its dates and amounts (withoutDatesAndAmounts). A number
+ * may be typed in groups of 2 to 4 digits joined by one space or dash ("OMT 012 3456", "123-456-7890"), and may start with
+ * a single digit ("+961 3 123 456" holds 3123456); a longer group, a single digit after a group, and a year stand alone, so
+ * that "OMT 0123456 2 students" holds 0123456 and "MakeX 2026, team 3" or "2026-12-13" holds none.
+ */
+export function referenceNumbers(reference: string): string[] {
+  const text = withoutDatesAndAmounts(reference);
+  const numbers: string[] = [];
+  let run = '', last = '', end = -1;
+  for (const m of text.matchAll(/[0-9]+/g)) {
+    const group = m[0], start = m.index ?? 0;
+    const joined = end >= 0 && /^[ \-\u2013\u00a0]$/.test(text.slice(end, start)) && last.length <= 4
+      && group.length >= 2 && group.length <= 4 && !YEAR.test(last) && !YEAR.test(group);
+    if (!joined) {
+      if (run.length >= 5) numbers.push(run);
+      run = '';
+    }
+    run += group;
+    last = group;
+    end = start + group.length;
+  }
+  if (run.length >= 5) numbers.push(run);
+  return numbers;
+}
+
+/**
+ * The reference of a payment as the number of one transfer or receipt, so that the ways of typing one number compare
+ * equal: its numbers of 5 digits or more (referenceNumbers: "OMT 012 3456" and "Ref: 0123456, USD 120" are 0123456);
+ * with none, its letters and digits in lower case ("TRX-4411" and "trx 4411", but not "4411"). Its dates and amounts do
+ * not count. '' when no digit is left, for a note such as "cash received at the training" or "paid on 18/11" names no
+ * transfer.
+ */
+export function paymentNumber(reference: string): string {
+  const numbers = referenceNumbers(reference);
+  if (numbers.length > 0) return numbers.join('');
+  const r = withoutDatesAndAmounts(reference).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return /[0-9]/.test(r) ? r : '';
+}
+
+/** One of the numbers of x is one of y, or holds it, or is held by it. */
+const holdsOne = (x: string[], y: string[]) => x.some((m) => y.some((n) => m.includes(n) || n.includes(m)));
+
+/**
+ * Two references name the same transfer or receipt: the same number (paymentNumber), or a number of 5 digits or more of
+ * one that is, holds or is held by a number of the other ("OMT 0123456, receipt 7654321" and "Ref: 7654321").
+ */
+export function sameTransferNumber(a: string, b: string): boolean {
+  const number = paymentNumber(a);
+  if (number !== '' && number === paymentNumber(b)) return true;
+  return holdsOne(referenceNumbers(a), referenceNumbers(b));
+}
+
+/**
+ * Two references that name two different transfers: both hold a number of 5 digits or more (referenceNumbers), and none
+ * of the one is, holds or is held by a number of the other. A shorter number, a year, a date or an amount ("18/11/2026",
+ * "USD 120.50"), or a note with no digit tells nothing.
+ */
+export function otherTransferNumber(a: string, b: string): boolean {
+  const x = referenceNumbers(a), y = referenceNumbers(b);
+  return x.length > 0 && y.length > 0 && !holdsOne(x, y);
+}
+
+/**
+ * Organiser warnings: the same reference anywhere (in one school, also the same number typed another way:
+ * sameTransferNumber), or the same amount and date in one school (a reference missing or equal). A payment the organiser
+ * recorded has no receipt, and its reference is a note ("cash received at the training") or the number of a transfer
+ * whose receipt the club did not send here. So it is compared by number with the receipts of its own school only, never
+ * across schools or with another recorded payment. Next to a receipt of its school, the same amount and date make it a
+ * possible duplicate whatever the references, and so does the same amount on another date: the payment form and the
+ * record window both start on today, so a club's copy often has another date.
+ */
 export function paymentLookalikes(p: Payment, all: Payment[]): PaymentLookalike[] {
   const ref = p.reference.trim().toLowerCase();
   const out: PaymentLookalike[] = [];
   for (const o of all) {
     if (o.id === p.id) continue;
     const otherRef = o.reference.trim().toLowerCase();
-    if (ref !== '' && otherRef !== '' && ref === otherRef) out.push({ kind: 'same_reference', other: o });
-    else if (o.account_id === p.account_id && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
-      && (ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
+    const sameSchool = o.account_id === p.account_id;
+    const recorded = p.receipt_type === null || o.receipt_type === null;
+    const receiptAndRecorded = (p.receipt_type === null) !== (o.receipt_type === null); // one of each
+    const sameReference = recorded
+      ? receiptAndRecorded && sameSchool && sameTransferNumber(p.reference, o.reference)
+      : (ref !== '' && ref === otherRef) || (sameSchool && sameTransferNumber(p.reference, o.reference));
+    if (sameReference) out.push({ kind: 'same_reference', other: o });
+    else if (sameSchool && o.amount_cents === p.amount_cents && o.paid_on === p.paid_on
+      && (recorded || ref === '' || otherRef === '' || ref === otherRef)) out.push({ kind: 'same_amount_date', other: o });
+    else if (sameSchool && receiptAndRecorded && o.amount_cents === p.amount_cents) out.push({ kind: 'same_amount', other: o });
   }
   return out;
+}
+
+/**
+ * The cheapest way to give each row a column of its own (no more rows than columns). A cost is a list of numbers, all of
+ * the same length: costs add up number by number and compare number by number, the first one that differs deciding. The
+ * Hungarian method (Kuhn and Munkres) with potentials, exact, in rows² × columns steps. Returns the column of each row.
+ * The rejected receipts of a club and the payments recorded for it use it (unansweredRejections).
+ */
+export function cheapestAssignment(cost: number[][][]): number[] {
+  const n = cost.length;
+  if (n === 0) return [];
+  const m = cost[0].length;
+  if (m < n) throw new Error('cheapestAssignment: more rows than columns');
+  const size = cost[0][0].length;
+  const zero = () => new Array<number>(size).fill(0);
+  const plus = (a: number[], b: number[]) => a.map((x, k) => x + b[k]);
+  const minus = (a: number[], b: number[]) => a.map((x, k) => x - b[k]);
+  const below = (a: number[], b: number[]) => {
+    for (let k = 0; k < size; k++) if (a[k] !== b[k]) return a[k] < b[k];
+    return false;
+  };
+  // Rows and columns count from 1 here; column 0 is where each row starts. rowIn[j] is the row given column j (0: none).
+  const u = Array.from({ length: n + 1 }, zero);
+  const v = Array.from({ length: m + 1 }, zero);
+  const rowIn = new Array<number>(m + 1).fill(0);
+  const way = new Array<number>(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    rowIn[0] = i;
+    let j0 = 0;
+    const least = new Array<number[] | null>(m + 1).fill(null); // null: not reached yet
+    const done = new Array<boolean>(m + 1).fill(false);
+    do {
+      done[j0] = true;
+      const i0 = rowIn[j0];
+      let delta: number[] | null = null;
+      let j1 = 0;
+      for (let j = 1; j <= m; j++) {
+        if (done[j]) continue;
+        const reduced = minus(minus(cost[i0 - 1][j - 1], u[i0]), v[j]);
+        const known = least[j];
+        if (known === null || below(reduced, known)) {
+          least[j] = reduced;
+          way[j] = j0;
+        }
+        const now = least[j] as number[];
+        if (delta === null || below(now, delta)) {
+          delta = now;
+          j1 = j;
+        }
+      }
+      const step = delta as number[]; // a free column is always left: rows <= columns
+      for (let j = 0; j <= m; j++) {
+        if (done[j]) {
+          u[rowIn[j]] = plus(u[rowIn[j]], step);
+          v[j] = minus(v[j], step);
+        } else {
+          least[j] = minus(least[j] as number[], step);
+        }
+      }
+      j0 = j1;
+    } while (rowIn[j0] !== 0);
+    do {
+      const j1 = way[j0];
+      rowIn[j0] = rowIn[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+  const columnOf = new Array<number>(n).fill(-1);
+  for (let j = 1; j <= m; j++) if (rowIn[j] !== 0) columnOf[rowIn[j] - 1] = j - 1;
+  return columnOf;
 }
 
 /** Digits only, without one leading 00961, 961 or 0, so that every way of typing a Lebanese number compares. */
@@ -335,6 +494,15 @@ export function searchMatches(query: string, texts: string[], phones: string[]):
  */
 export function simFeeCentsOf(a: Pick<Account, 'status' | 'sim_fee_waived'>): number {
   return !a.sim_fee_waived && (a.status === 'approved' || a.status === 'suspended') ? FEE_CENTS : 0;
+}
+
+/**
+ * Whether the simulator fee of an account is covered: it owes none (simFeeCentsOf), or USD 20 or more is verified, the
+ * payments the organiser recorded for money received outside the portal included (they are verified from the start).
+ * Step 2A stops the codes of an account whose fee is not covered after its last day.
+ */
+export function simFeeCovered(a: Pick<Account, 'status' | 'sim_fee_waived'>, verifiedCents: number): boolean {
+  return simFeeCentsOf(a) === 0 || verifiedCents >= FEE_CENTS;
 }
 
 /**

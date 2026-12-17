@@ -3,12 +3,13 @@
 // The organiser's accounts (design 5.4, Accounts): search, a status filter, approve / reject / suspend / reactivate,
 // and the password reset, which asks for the organiser password and then shows the new password once. Class code per club:
 // under the name of an approved or suspended club, its class code with Copy and "New class code" (none at all while the
-// database has no class codes: data.class_codes is null).
+// database has no class codes: data.class_codes is null). Under it, the state of the club's simulator fee and "Record a
+// payment", for money the club paid outside the portal (RecordPaymentModal, route 28).
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { WA, classCodeMessage, formatDateTime, formatPhone, formatSimCode } from '@/lib/registration/format';
-import { phoneSearchDigits, searchMatches, simFeeLastDay } from '@/lib/registration/logic';
-import { ORG_TYPE_LABELS } from '@/lib/registration/types';
-import type { Account, AccountStatus, AdminOverview } from '@/lib/registration/types';
+import { WA, classCodeMessage, formatDate, formatDateTime, formatPhone, formatSimCode } from '@/lib/registration/format';
+import { phoneSearchDigits, searchMatches, simFeeCentsOf, simFeeCovered, simFeeLastDay } from '@/lib/registration/logic';
+import { ORG_TYPE_LABELS, SIM_FEE_CENTS } from '@/lib/registration/types';
+import type { Account, AccountStatus, AdminOverview, Statement } from '@/lib/registration/types';
 import { validateAdminConfirm } from '@/lib/registration/validate';
 import CopyButton from '../CopyButton';
 import PasswordInput from '../PasswordInput';
@@ -17,6 +18,7 @@ import { Modal } from '../Modal';
 import { Badge, Field, Notice, WhatsAppButton, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
 import type { AdminTabProps } from './page';
+import RecordPaymentModal from './RecordPaymentModal';
 
 type Filter = 'all' | AccountStatus;
 
@@ -92,6 +94,26 @@ function statusMessage(a: Account, origin: string, w: AdminTabProps['data']['win
   if (a.status === 'suspended') return WA.suspended(a, classCode);
   return null;
 }
+
+/**
+ * The simulator fee of an approved or suspended account, in a few words for its row: none (waived), paid (USD 20 or more
+ * verified, recorded payments included), a receipt waiting to be verified, or not paid with its last day. The codes stop
+ * for the fee only from step 2A, never before 19 December 2026.
+ */
+export function simFeeLine(a: Account, s: Pick<Statement, 'verified_cents' | 'pending_cents'> | null, today: string):
+  { text: string; tone: 'none' | 'paid' | 'wait' | 'late' } {
+  const verified = s?.verified_cents ?? 0;
+  if (simFeeCentsOf(a) === 0) return { text: 'Simulator fee: none', tone: 'none' };
+  if (simFeeCovered(a, verified)) return { text: 'Simulator fee: paid', tone: 'paid' };
+  if (verified + (s?.pending_cents ?? 0) >= SIM_FEE_CENTS) return { text: 'Simulator fee: receipt to verify', tone: 'wait' };
+  const lastDay = simFeeLastDay(a, today);
+  return today <= lastDay
+    ? { text: `Simulator fee: not paid yet, last day ${formatDate(lastDay)}`, tone: 'wait' }
+    : { text: `Simulator fee: not paid, last day was ${formatDate(lastDay)}`, tone: 'late' };
+}
+const FEE_TONE: Record<ReturnType<typeof simFeeLine>['tone'], string> = {
+  none: 'text-white/60', paid: 'text-emerald-300', wait: 'text-amber-300', late: 'text-red-300',
+};
 
 /** The mailto: link of an address; `%` is the only character of an allowed address that a mail client would decode. */
 export const mailtoHref = (email: string) => `mailto:${email.replace(/%/g, '%25')}`;
@@ -200,6 +222,7 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resetting, setResetting] = useState<Account | null>(null);
+  const [recording, setRecording] = useState<Account | null>(null);
 
   const origin = siteOrigin();
   const sorted = [...data.accounts].sort(byName);
@@ -300,6 +323,8 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
                 const busy = busyId === a.id;
                 const message = statusMessage(a, origin, data.window, data.settings.currency, data.class_codes !== null);
                 const warnings = a.status === 'pending' ? sameContact(a, data.accounts) : [];
+                const owes = a.status === 'approved' || a.status === 'suspended';
+                const fee = owes ? simFeeLine(a, data.schools.find((r) => r.account.id === a.id)?.statement ?? null, data.window.today) : null;
                 return (
                   <tr key={a.id} className={cls.tr}>
                     <td className={TD_NAME}>
@@ -320,6 +345,15 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
                           <button type="button" disabled={busy} onClick={() => void newClassCode(a)} className={cls.btnRow}
                             aria-label={`New class code for ${a.org_name}`}>
                             New class code
+                          </button>
+                        </div>
+                      )}
+                      {fee && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                          <span className={FEE_TONE[fee.tone]}>{fee.text}</span>
+                          <button type="button" disabled={busy} onClick={() => { setError(null); notify(null); setRecording(a); }}
+                            className={cls.btnRow} aria-label={`Record a payment from ${a.org_name}`}>
+                            Record a payment
                           </button>
                         </div>
                       )}
@@ -391,6 +425,10 @@ export default function AccountsTab({ data, reload, notify, view, onView }: Admi
       {resetting && (
         <ResetPasswordModal key={resetting.id} account={resetting} onClose={() => setResetting(null)}
           sessionEnded={() => { setResetting(null); void reload(); }} />
+      )}
+      {recording && (
+        <RecordPaymentModal key={recording.id} account={recording} data={data} reload={reload} notify={notify}
+          onClose={() => setRecording(null)} />
       )}
     </div>
   );

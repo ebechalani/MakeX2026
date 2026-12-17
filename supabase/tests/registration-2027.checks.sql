@@ -3,7 +3,8 @@
 --   UPDATE public.reg_categories SET price_cents = 5000 WHERE code = 'drone';
 --   UPDATE storage.buckets SET public = true WHERE id = 'registration-receipts';
 -- then registration-2027.sql a third time, then simulator-signup.sql (it adds the eighth table, reg_sim_use), then
--- this file. Run it with psql -v ON_ERROR_STOP=1:
+-- this file (after simulator-class-code.sql and payments-recorded.sql, as the README says, it holds as well: the ninth
+-- table, reg_removed_payments, is checked by payments-recorded.checks.sql). Run it with psql -v ON_ERROR_STOP=1:
 -- every check raises 'FAIL: ...' when it does not hold, and the last line prints 'all checks passed'.
 -- The data checks (4 and 5) run inside BEGIN ... ROLLBACK and leave nothing behind.
 
@@ -37,8 +38,9 @@ BEGIN
     END LOOP;
   END LOOP;
   SELECT count(*) INTO n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
-   WHERE s.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'reg\_%';
-  IF n <> 8 THEN RAISE EXCEPTION 'FAIL: % reg_ tables in public (expected 8)', n; END IF;
+   WHERE s.nspname = 'public' AND c.relkind = 'r' AND c.relname LIKE 'reg\_%'
+     AND c.relname <> 'reg_removed_payments'; -- the table of payments-recorded.sql, checked by its own checks file
+  IF n <> 8 THEN RAISE EXCEPTION 'FAIL: % reg_ tables in public (expected 8, besides reg_removed_payments)', n; END IF;
   RAISE NOTICE 'ok: the 8 tables exist with row level security on';
   RAISE NOTICE 'ok: anon and authenticated have no rights on them; service_role has SELECT, INSERT, UPDATE and DELETE';
 

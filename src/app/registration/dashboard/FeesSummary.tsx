@@ -49,7 +49,7 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
   // The last day to pay the simulator fee, only while it is to come and the fee is not verified (review P2).
   const lastDay = simFeeLastDay(data.account, data.window.today);
   const feeDue = data.window.today <= lastDay && s.verified_cents < SIM_FEE_CENTS;
-  const rejected = unansweredRejections(data.payments);
+  const rejected = unansweredRejections(data.payments, s);
   const note = (rejected[0]?.review_note ?? '').trim();
   const rejectedText = rejected.length === 1
     ? `Your payment of ${money(rejected[0].amount_cents)} was rejected${note === '' ? '.' : `: ${quotedNote(note)}`} Send the receipt again below.`

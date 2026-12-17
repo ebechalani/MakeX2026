@@ -16,8 +16,29 @@ import SettingsTab, { type SettingsForm } from './SettingsTab';
 import StudentsTab from './StudentsTab';
 import SummaryTab from './SummaryTab';
 
-/** The success notice under the tabs; with a phone and a text it also offers the WhatsApp message. */
-export type AdminNotice = { text: string; phone?: string; whatsapp?: string };
+/**
+ * The notice under the tabs: green for what was done, amber (tone warning) for what the organiser must check. With a
+ * phone and a text it also offers the WhatsApp message.
+ */
+export type AdminNotice = { text: string; phone?: string; whatsapp?: string; tone?: 'success' | 'warning' };
+
+/** The notice under the tabs, with its Dismiss button. */
+export function AdminNoticeBox({ notice, onDismiss }: { notice: AdminNotice; onDismiss: () => void }) {
+  const tone = notice.tone ?? 'success';
+  return (
+    <Notice tone={tone} live={false}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="min-w-0 break-words">{notice.text}</span>
+        {notice.phone && notice.whatsapp && <WhatsAppButton phone={notice.phone} text={notice.whatsapp} />}
+        <button type="button" onClick={onDismiss}
+          className={`-my-2 ml-auto rounded-lg px-3 py-2 text-xs font-semibold underline underline-offset-2 hover:text-white ${
+            tone === 'warning' ? 'text-amber-200/80' : 'text-emerald-200/80'}`}>
+          Dismiss
+        </button>
+      </div>
+    </Notice>
+  );
+}
 
 /** The props of every tab but the Summary. reload resolves to the new overview, or to null on an error. */
 export type AdminTabProps = {
@@ -243,16 +264,7 @@ export default function OrganiserPage() {
             <div ref={noticeRef} role="status" aria-live="polite" className="scroll-mt-4">
               {notice && (
                 <div className="mt-4">
-                  <Notice tone="success" live={false}>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                      <span className="min-w-0 break-words">{notice.text}</span>
-                      {notice.phone && notice.whatsapp && <WhatsAppButton phone={notice.phone} text={notice.whatsapp} />}
-                      <button type="button" onClick={() => setNotice(null)}
-                        className="-my-2 ml-auto rounded-lg px-3 py-2 text-xs font-semibold text-emerald-200/80 underline underline-offset-2 hover:text-white">
-                        Dismiss
-                      </button>
-                    </div>
-                  </Notice>
+                  <AdminNoticeBox notice={notice} onDismiss={() => setNotice(null)} />
                 </div>
               )}
             </div>

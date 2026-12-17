@@ -7,7 +7,9 @@
 // - When it closes, the focus goes back to the button that opened it (or, for a dialog that opened from another dialog,
 //   for example the next payment to review, to the button that opened the first one).
 // It closes only with its Close button, a Cancel or Done button inside, or Escape: a tap on the dark backdrop does
-// nothing, so a half-filled form is never lost.
+// nothing, so a half-filled form is never lost. While `busy` (a window that must see its answer, such as Record a payment),
+// the Close button is disabled and Escape does nothing; when the browser closes it all the same (a second Escape that it
+// no longer lets the page cancel), the page is told, as always, so that what it shows stays in step.
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cls } from './ui';
 
@@ -27,16 +29,18 @@ function openerNow(): HTMLElement | null {
   return document.activeElement instanceof HTMLElement ? document.activeElement : null;
 }
 
-export function Modal({ title, onClose, wide = false, children }: {
-  title: string; onClose: () => void; wide?: boolean; children: ReactNode;
+export function Modal({ title, onClose, wide = false, busy = false, children }: {
+  title: string; onClose: () => void; wide?: boolean; busy?: boolean; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [opener] = useState(openerNow); // read while rendering, before anything inside the dialog takes the focus
   const closeRef = useRef(onClose);
+  const busyRef = useRef(busy);
   const closing = useRef(false);
 
   useLayoutEffect(() => {
     closeRef.current = onClose;
+    busyRef.current = busy;
   });
 
   useLayoutEffect(() => {
@@ -62,7 +66,7 @@ export function Modal({ title, onClose, wide = false, children }: {
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault(); // the page decides: it unmounts the dialog in onClose
-        closeRef.current();
+        if (!busyRef.current) closeRef.current();
       }}
       onClose={(e) => {
         // Closed by the browser itself (for example a second Escape that the browser no longer lets the page cancel):
@@ -74,8 +78,8 @@ export function Modal({ title, onClose, wide = false, children }: {
     >
       <div className="flex items-start justify-between gap-4 mb-4">
         <h2 className={`${cls.h2} min-w-0 break-words`}>{title}</h2>
-        <button type="button" aria-label="Close" onClick={onClose}
-          className="-mr-3 -mt-2 grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-xl leading-none text-white/60 hover:bg-white/10 hover:text-white transition-colors">
+        <button type="button" aria-label="Close" onClick={onClose} disabled={busy}
+          className="-mr-3 -mt-2 grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-xl leading-none text-white/60 hover:bg-white/10 hover:text-white transition-colors disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-white/60">
           ×
         </button>
       </div>
