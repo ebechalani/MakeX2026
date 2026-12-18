@@ -3,11 +3,13 @@
 // Fees & payments: the school's fees (FeesSummary.tsx), how to pay, the receipt form and the school's payments (design
 // 5.3.7). One receipt is sent at a time: the button and the fields stay disabled while an upload runs (near the
 // 20-receipt cap, a second upload at the same time could be refused). On a phone each payment is a card, so that its
-// status and note are seen without scrolling sideways.
+// status and note are seen without scrolling sideways. While no registration has a price, How to pay names the simulator
+// fee, which is due all the same (step 2A).
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { formatDate, formatMoney, statementWords } from '@/lib/registration/format';
-import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, RECEIPT_MAX_BYTES, RECEIPT_TYPES } from '@/lib/registration/types';
+import { formatDate, formatDayLong, formatMoney, statementWords } from '@/lib/registration/format';
+import { simFeeCentsOf, simFeeLastDay } from '@/lib/registration/logic';
+import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, RECEIPT_MAX_BYTES, RECEIPT_TYPES, SIM_FEE_CENTS } from '@/lib/registration/types';
 import type { Payment, SchoolDashboard } from '@/lib/registration/types';
 import { validatePaymentFields } from '@/lib/registration/validate';
 import ContactLine from '../ContactLine';
@@ -171,7 +173,17 @@ export default function PaymentsTab({ data, reload, notify }: {
   // This one line goes next to the payment details. The notes on the total and on what is not verified yet are in Your
   // fees, just above: here they were said a second time (the lead's browser look; they came here with UX review 10).
   const noPrice = s === null || w === null || (s.due_cents === 0 && s.unpriced_students > 0);
-  const firstLine = noPrice || w === null ? S.noPrice : `${w.leftLabel}: ${w.left}`;
+  // Step 2A: registrations that all wait for a price still owe the simulator fee, and the codes are paused from the stop day
+  // while it is not verified, so the line names the fee and its last day rather than "wait for the prices" (review of
+  // step 2A), unless what is verified or waiting to be verified (receipts and recorded payments) makes it up. The rest of
+  // the amount comes with the prices.
+  const feeFirst = s !== null && simFeeCentsOf(data.account) > 0 && s.verified_cents + s.pending_cents < SIM_FEE_CENTS;
+  const lastDay = simFeeLastDay(data.account);
+  const feeSoFar = s !== null && s.verified_cents > 0 ? ` (${formatMoney(s.verified_cents, currency)} verified so far)` : '';
+  const feeLine = `The simulator fee of ${formatMoney(SIM_FEE_CENTS, currency)} is due `
+    + `${today <= lastDay ? `by ${formatDayLong(lastDay)}` : 'now'}${feeSoFar}. The rest of the amount to pay will appear here `
+    + 'when MakeX Lebanon sets the prices.';
+  const firstLine = noPrice || w === null ? (feeFirst ? feeLine : S.noPrice) : `${w.leftLabel}: ${w.left}`;
   const details = [
     { title: 'Bank transfer', text: data.settings.bank_details },
     { title: 'OMT', text: data.settings.omt_details },

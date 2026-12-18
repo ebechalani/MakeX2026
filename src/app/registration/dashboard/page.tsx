@@ -10,6 +10,7 @@ import type { SchoolDashboard, WindowState } from '@/lib/registration/types';
 import { api } from '../request';
 import { Notice, PageHeader, TabPanel, Tabs, cls, onShownAgain, scrollBehavior, tabId } from '../ui';
 import AccountTab from './AccountTab';
+import { simFeeNotice } from './FeesSummary';
 import OverviewTab from './OverviewTab';
 import PaymentsTab from './PaymentsTab';
 import StatusScreen from './StatusScreen';
@@ -138,6 +139,7 @@ export default function DashboardPage() {
   }
 
   const banner = windowNotice(data.window, data.settings.contact_details.trim());
+  const feeBanner = simFeeNotice(data); // step 2A: the reminder from day 5, then the codes paused until the fee is verified
   const changeTab = (t: Tab) => {
     setTab(t);
     setNotice(null);
@@ -170,6 +172,7 @@ export default function DashboardPage() {
         <div className="space-y-4">
           {logoutError && <Notice tone="error">{logoutError}</Notice>}
           {errorBox}
+          {feeBanner && <Notice tone={feeBanner.tone} live={false}><span className="break-words">{feeBanner.text}</span></Notice>}
           {banner && <Notice tone={banner.tone}><span className="whitespace-pre-line">{banner.text}</span></Notice>}
           <div ref={tabBarRef} className="scroll-mt-4">
             <Tabs name="school" label="Your registration" tabs={TABS} active={tab} onChange={changeTab} variant="underline" />

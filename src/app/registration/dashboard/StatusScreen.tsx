@@ -3,7 +3,8 @@
 // What a school that is not approved sees after log-in (D5): waiting, not accepted or suspended (design 5.3.4).
 // "Check again" always answers: the server's error, or the time of a check that found no change.
 import { useState, type ReactNode } from 'react';
-import { SIM_FEE_USE, formatDateTime, formatMoney, formatPhone } from '@/lib/registration/format';
+import { SIM_FEE_USE, formatDateTime, formatDayLong, formatMoney, formatPhone } from '@/lib/registration/format';
+import { simFeeCentsOf, simFeeLastDay, simFeeMayStop, simFeeStopDay } from '@/lib/registration/logic';
 import { SIM_FEE_CENTS, type AccountStatus, type SchoolDashboard } from '@/lib/registration/types';
 import { CategoryGuide, Notice, cls } from '../ui';
 
@@ -57,7 +58,17 @@ export default function StatusScreen({ data, onReload, onLogout, loadError, logo
     );
   } else {
     title = 'Account suspended';
-    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Your students' simulator codes are paused until it is active again. Please contact MakeX Lebanon${contactEnd}`}</p>;
+    // Step 2A: from its stop day, the codes of a club whose simulator fee is not verified are paused, even once the account
+    // is active again; before it, the screen names its last day and its stop day. A suspended account gets no statement
+    // (route 4), so the screen says it as a condition: the fee may be verified already. Without its date on the row (a
+    // failed write), Reactivate starts 7 days (route 16), so the screen says nothing about the fee.
+    const feeAmount = formatMoney(SIM_FEE_CENTS, settings.currency);
+    const fee = simFeeCentsOf(account) === 0 || account.sim_fee_stop_on === null ? ''
+      : simFeeMayStop(account, data.window.today)
+        ? ` If the simulator fee (${feeAmount}) is not verified yet, they stay paused after that until it is.`
+        : ` If the simulator fee (${feeAmount}) is not verified by ${formatDayLong(simFeeLastDay(account))}, they are paused from `
+          + `${formatDayLong(simFeeStopDay(account))} until it is, even once the account is active again.`;
+    body = <p className="whitespace-pre-line">{`The account of ${account.org_name} is suspended. Your students' simulator codes are paused until it is active again.${fee} Please contact MakeX Lebanon${contactEnd}`}</p>;
   }
 
   async function check() {

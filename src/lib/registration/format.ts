@@ -189,6 +189,27 @@ export function quotedNote(note: string): string {
   return /[.!?]$/.test(t) ? `"${t}"` : `"${t}".`;
 }
 
+/** The codes that the simulator fee pauses, for the WhatsApp texts: `classCode` false while the database has no class codes. */
+const simCodesWords = (classCode: boolean) =>
+  (classCode ? "your class code and your students' simulator codes" : "your students' simulator codes");
+const PAY_IN_PORTAL = (origin: string) =>
+  `The payment details are in the Fees & payments tab of your team portal (${origin}/registration/login), where you can send the receipt.`;
+/** The same words at the start of a sentence. */
+const SimCodesWords = (classCode: boolean) => {
+  const w = simCodesWords(classCode);
+  return `${w.charAt(0).toUpperCase()}${w.slice(1)}`;
+};
+/** What is verified of the simulator fee so far, in brackets after an amount ('' when nothing is). */
+const verifiedSoFar = (verifiedCents: number, currency: string) =>
+  (verifiedCents > 0 ? ` (${formatMoney(verifiedCents, currency)} verified so far)` : '');
+
+/**
+ * The simulator fee in the suspension text (step 2A), while the account owes it and less than USD 20 is verified: its codes
+ * also wait for the fee from its stop day, whether the account is active again or not. `paused`: the stop day has come
+ * (logic.ts simFeeStopped); before it, the text names the last day and the stop day (simFeeLastDay, simFeeStopDay).
+ */
+export type SuspendedFee = { paused: true } | { paused: false; currency: string; lastDay: string; stopDay: string };
+
 /** WhatsApp message texts (design 3.7). The temporary password is never put in a message or a link. */
 export const WA = {
   /**
@@ -216,11 +237,68 @@ export const WA = {
     return `Hello ${a.contact_name}, the sign-up of ${a.org_name} for MakeX Lebanon Registration 2027 was not accepted. `
       + 'Please contact us if you have any question.';
   },
-  /** `classCode`: as for approved; the class code is paused too (review P5). */
-  suspended(a: Account, classCode = true): string {
-    return `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. `
-      + `${classCode ? "Your class code and your students'" : "Your students'"} simulator codes are paused until the account is active again. `
-      + 'Please contact us.';
+  /**
+   * `classCode`: as for approved; the class code is paused too (review P5). `fee`: the simulator fee that the codes also
+   * wait for (SuspendedFee), so that the text never promises them with the account alone; null when the account owes no
+   * fee or USD 20 or more is verified.
+   */
+  suspended(a: Account, classCode = true, fee: SuspendedFee | null = null): string {
+    const start = `Hello ${a.contact_name}, the MakeX Lebanon Registration 2027 account of ${a.org_name} is suspended. `
+      + `${classCode ? "Your class code and your students'" : "Your students'"} simulator codes are paused until the account is active again`;
+    if (fee === null) return `${start}. Please contact us.`;
+    if (fee.paused) return `${start} and its simulator fee is verified. Please contact us.`;
+    return `${start}. If the simulator fee (${formatMoney(SIM_FEE_CENTS, fee.currency)}) is not verified by `
+      + `${formatDayLong(fee.lastDay)}, they are paused from ${formatDayLong(fee.stopDay)} until it is, even once the account is `
+      + 'active again. Please contact us.';
+  },
+  /**
+   * The simulator fee reminder (step 2A), from the Accounts tab before the stop day: the fee, what is verified of it, the
+   * last day, and the day the codes are paused if the payment is not verified by then (logic.ts simFeeLastDay and
+   * simFeeStopDay): the simulator check counts only what is verified, so the club is asked to send its receipt early.
+   * `classCode` as for suspended.
+   */
+  simFeeReminder(a: Account, origin: string, currency: string, verifiedCents: number, lastDay: string, stopDay: string,
+    classCode = true): string {
+    return `Hello ${a.contact_name}, a reminder from MakeX Lebanon: the simulator fee of ${a.org_name} is `
+      + `${formatMoney(SIM_FEE_CENTS, currency)}${verifiedSoFar(verifiedCents, currency)}, to pay by ${formatDayLong(lastDay)}. `
+      + 'If your payment is not verified by '
+      + `then, ${simCodesWords(classCode)} are paused from ${formatDayLong(stopDay)} until it is. ${SIM_FEE_USE} `
+      + `${PAY_IN_PORTAL(origin)} Please send it early, so that it can be verified in time. Thank you. MakeX Lebanon`;
+  },
+  /**
+   * The sentence added to the approval text (the one after Reactivate included) while the codes of the club are paused
+   * for the simulator fee (step 2A, logic.ts simFeeStopped): the account being active again does not bring them back.
+   * `sent`: the receipts waiting to be verified make up the fee, so the club is not asked to send one again.
+   */
+  simFeeStillPaused(currency: string, verifiedCents: number, sent: boolean, classCode = true): string {
+    const fee = formatMoney(SIM_FEE_CENTS, currency);
+    return sent
+      ? `${SimCodesWords(classCode)} stay paused until MakeX Lebanon verifies the receipt you sent for the simulator fee (${fee}).`
+      : `${SimCodesWords(classCode)} stay paused until the simulator fee (${fee}) is verified${verifiedSoFar(verifiedCents, currency)}. `
+        + 'The payment details are in the Fees & payments tab, where you can send the receipt.';
+  },
+  /**
+   * The sentence added to the text after Reactivate before the stop day, while the fee is not covered and the receipts
+   * waiting to be verified do not make it up (step 2A): a suspended club saw no reminder, and its codes pause at the stop
+   * day all the same.
+   */
+  simFeeDue(currency: string, verifiedCents: number, lastDay: string, stopDay: string, classCode = true): string {
+    return `The simulator fee (${formatMoney(SIM_FEE_CENTS, currency)}) is due by ${formatDayLong(lastDay)}`
+      + `${verifiedSoFar(verifiedCents, currency)}. If your payment is not verified by then, ${simCodesWords(classCode)} are `
+      + `paused from ${formatDayLong(stopDay)} until it is. The payment details are in the Fees & payments tab, where you can `
+      + 'send the receipt.';
+  },
+  /**
+   * From the stop day: the codes are paused until the payment is verified (the simulator check answers "paused"). The
+   * check counts only what is verified now, so the text says that the fee is not verified as paid and that its last day
+   * has passed (a club whose receipt was rejected, or whose cash is not recorded yet, did pay; a payment verified by the
+   * last day can be reversed later).
+   */
+  simFeePaused(a: Account, origin: string, currency: string, verifiedCents: number, lastDay: string, classCode = true): string {
+    return `Hello ${a.contact_name}, the simulator fee of ${a.org_name} (${formatMoney(SIM_FEE_CENTS, currency)}) is not verified `
+      + `as paid${verifiedSoFar(verifiedCents, currency)}, and its last day, ${formatDayLong(lastDay)}, has passed, so `
+      + `${simCodesWords(classCode)} are paused. They work again as soon as your payment is verified. ${PAY_IN_PORTAL(origin)} `
+      + 'Thank you. MakeX Lebanon';
   },
   newPassword(a: Account, origin: string): string {
     return `Hello ${a.contact_name}, MakeX Lebanon set a new temporary password for the Registration 2027 account of `

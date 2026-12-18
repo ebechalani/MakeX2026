@@ -117,22 +117,49 @@ export function addDays(day: string, n: number): string {
   return isoFromUtc(utcDate(y, m, d + n));
 }
 
-// The simulator fee of a school or club (design 3.3; step 1 has these exports, step 2A the fee state).
+// The simulator fee of a school or club (design 3.3; step 1 has the date, step 2A the reminder and the stop).
 export { SIM_FEE_CENTS } from './types';
 export const SIM_FEE_START_FLOOR = '2026-12-12';   // no 7 days start before this day
-export const SIM_FEE_FIRST_STOP = '2026-12-19';    // no code stops for the fee before this day, whatever a row says
+// No code stops for the fee before this day (Monday 4 January 2027: no stop in the holidays), whatever a row says.
+export const SIM_FEE_FIRST_STOP = '2027-01-04';
 
 /** The stop day written at approval: the approval day (never before 12 December 2026) + 7. */
 export function simFeeStopOn(approvedOn: string): string {
   return addDays(approvedOn > SIM_FEE_START_FLOOR ? approvedOn : SIM_FEE_START_FLOOR, 7);
 }
 
+/** The account fields that set the dates of its simulator fee. */
+export type SimFeeClock = Pick<Account, 'sim_fee_stop_on' | 'status_changed_at' | 'created_at'>;
+
 /**
- * The last day to pay the simulator fee, for the approval WhatsApp text: the day before the account's stop day, or, when
- * the date was not written (the write failed), the day before the stop day of an approval today.
+ * The account's own stop day, 7 days after its approval: the date written at approval, or, when that write failed (null),
+ * the stop day of an approval on the Beirut day of its last status change (the approval), else of its sign-up. Route 16
+ * writes that day before any new status replaces the last status change, so that it stays the approval.
  */
-export function simFeeLastDay(a: Pick<Account, 'sim_fee_stop_on'>, today: string): string {
-  return addDays(a.sim_fee_stop_on ?? simFeeStopOn(today), -1);
+export function ownStopDay(a: SimFeeClock): string {
+  if (a.sim_fee_stop_on !== null) return a.sim_fee_stop_on;
+  const at = new Date(a.status_changed_at ?? a.created_at);
+  return simFeeStopOn(Number.isNaN(at.getTime()) ? SIM_FEE_START_FLOOR : todayIn(at));
+}
+
+/** The first day on which the codes of the account stop if its fee is not covered: its own stop day, never before 4 January 2027. */
+export function simFeeStopDay(a: SimFeeClock): string {
+  const own = ownStopDay(a);
+  return own > SIM_FEE_FIRST_STOP ? own : SIM_FEE_FIRST_STOP;
+}
+
+/** The last day to pay the simulator fee: the day before the stop day (Sunday 3 January 2027 at the earliest). */
+export function simFeeLastDay(a: SimFeeClock): string {
+  return addDays(simFeeStopDay(a), -1);
+}
+
+/**
+ * The first day of the reminder on the club's page: day 5 after the approval, 2 days before its own stop day. For the clubs
+ * approved by 12 December 2026 (their row says 19 December) that day is 17 December: they see the reminder as soon as step
+ * 2A is live, with the stop day of 4 January 2027.
+ */
+export function simFeeReminderFrom(a: SimFeeClock): string {
+  return addDays(ownStopDay(a), -2);
 }
 
 /**
@@ -499,10 +526,29 @@ export function simFeeCentsOf(a: Pick<Account, 'status' | 'sim_fee_waived'>): nu
 /**
  * Whether the simulator fee of an account is covered: it owes none (simFeeCentsOf), or USD 20 or more is verified, the
  * payments the organiser recorded for money received outside the portal included (they are verified from the start).
- * Step 2A stops the codes of an account whose fee is not covered after its last day.
+ * From its stop day the simulators pause the codes of an account whose fee is not covered (simFeeStopped).
  */
 export function simFeeCovered(a: Pick<Account, 'status' | 'sim_fee_waived'>, verifiedCents: number): boolean {
   return simFeeCentsOf(a) === 0 || verifiedCents >= FEE_CENTS;
+}
+
+/**
+ * Whether the codes of an account stop today if its simulator fee is not covered (step 2A): it owes the fee
+ * (simFeeCentsOf: never the organiser's account whose fee is waived) and today is its stop day (simFeeStopDay) or later.
+ * The simulator check reads the account's payments only then.
+ */
+export function simFeeMayStop(a: Pick<Account, 'status' | 'sim_fee_waived'> & SimFeeClock, today: string): boolean {
+  return simFeeCentsOf(a) > 0 && today >= simFeeStopDay(a);
+}
+
+/**
+ * Whether the simulator fee stops the codes of an account today: they may stop (simFeeMayStop) and less than USD 20 is
+ * verified. A receipt that waits to be verified does not count: the codes work again once it is verified, or once the
+ * organiser records the money.
+ */
+export function simFeeStopped(a: Pick<Account, 'status' | 'sim_fee_waived'> & SimFeeClock, verifiedCents: number,
+  today: string): boolean {
+  return simFeeMayStop(a, today) && !simFeeCovered(a, verifiedCents);
 }
 
 /**

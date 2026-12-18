@@ -128,9 +128,9 @@ describe('simulator sign-up, step 1 (design 5.3, 5.4 and 5.6)', () => {
 
   test('approval WhatsApp: the simulator sentence with the fee, the currency and the last day', () => {
     const msg = WA.approved(account(1, { sim_fee_stop_on: '2026-12-19' }), 'https://make-x2026.vercel.app',
-      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay({ sim_fee_stop_on: '2026-12-19' }, TODAY));
+      { open: true, reason: 'open', closing_date: null, today: TODAY }, 'USD', simFeeLastDay(account(1, { sim_fee_stop_on: '2026-12-19' })));
     assert.ok(msg.endsWith('register your students. Your school or club has a class code for the MakeX simulators, in the Students tab, and '
-      + 'each student you add gets a personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Friday '
-      + '18 December 2026. If you register students, it is deducted from your registration fees; if not, it is the price of simulator access.'), msg);
+      + 'each student you add gets a personal code. The simulator fee is USD 20.00 for your school or club in all cases, to pay by Sunday '
+      + '3 January 2027. If you register students, it is deducted from your registration fees; if not, it is the price of simulator access.'), msg);
   });
 });

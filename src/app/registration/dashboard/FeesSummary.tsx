@@ -7,9 +7,12 @@
 // amount left to pay next to the payment details. Then the price per student of every category open to schools: the
 // organiser asked to keep the price in this tab, so it is the one place where an approved school sees the price of a
 // category before it registers a student there (the Students tab and the student form leave the price out). A school
-// with no student yet sees that list first, above figures that are all at zero (final check, point a).
+// with no student yet sees that list first, above figures that are all at zero (final check, point a). The notice of the
+// simulator fee that the page shows above the tabs (step 2A: the reminder, then the codes paused) is made here too.
 import { SIM_FEE_USE, formatDayLong, formatMoney, quotedNote, statementWords } from '@/lib/registration/format';
-import { categoryLabel, countStudents, simFeeLastDay, sortCategories } from '@/lib/registration/logic';
+import {
+  categoryLabel, countStudents, simFeeCovered, simFeeLastDay, simFeeReminderFrom, simFeeStopDay, simFeeStopped, sortCategories,
+} from '@/lib/registration/logic';
 import { SIM_FEE_CENTS, type SchoolDashboard } from '@/lib/registration/types';
 import { Notice, Stat, cls } from '../ui';
 import { TableFrame } from '../TableFrame';
@@ -27,6 +30,49 @@ const TD_TOTAL_NUM_WIDE_ONLY = 'hidden sm:table-cell px-3 py-2.5 text-white font
 const PHONE_LINE = 'mt-0.5 text-xs font-normal text-white/60 sm:hidden';
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * The simulator fee notice above the tabs of the club's page (step 2A), while less than USD 20 is verified (recorded
+ * payments included). The simulator check counts only what is verified (server/simulator.ts), so every notice makes the
+ * verification the condition. From day 5 after the approval (simFeeReminderFrom) to the last day: an amber reminder with
+ * the last day and the day the codes are paused if the payment is not verified by then, which asks for the receipt early;
+ * once the receipts sent and not verified yet make up the fee, a blue note that they wait to be verified, with the same two
+ * days. From the stop day (never before 4 January 2027): a red notice that the codes are paused until the payment is
+ * verified. Null for the organiser's account (no fee).
+ */
+export function simFeeNotice(data: SchoolDashboard): { tone: 'info' | 'warning' | 'error'; text: string } | null {
+  const s = data.statement;
+  const a = data.account;
+  const today = data.window.today;
+  if (s === null || simFeeCovered(a, s.verified_cents) || today < simFeeReminderFrom(a)) return null;
+  const money = (cents: number) => formatMoney(cents, data.settings.currency);
+  const fee = money(SIM_FEE_CENTS);
+  const sent = s.verified_cents + s.pending_cents >= SIM_FEE_CENTS;
+  const codes = data.class_code !== null ? "your class code and your students' simulator codes" : "your students' simulator codes";
+  const paid = s.verified_cents > 0 ? ` (${money(s.verified_cents)} verified so far)` : '';
+  const last = formatDayLong(simFeeLastDay(a));
+  const where = 'The payment details are in the Fees & payments tab; send your receipt there.';
+  const students = 'On the simulators, your students see "This code is paused for now".';
+  if (!simFeeStopped(a, s.verified_cents, today)) {
+    const stop = formatDayLong(simFeeStopDay(a));
+    if (sent) {
+      return { tone: 'info', text: `Your payment is waiting to be verified by MakeX Lebanon. If the simulator fee (${fee}) is not `
+        + `verified by ${last}, ${codes} are paused from ${stop} until it is.` };
+    }
+    return { tone: 'warning', text: `Simulator fee: ${fee} to pay by ${last}${paid}. If your payment is not verified by then, ${codes} `
+      + `are paused from ${stop} until MakeX Lebanon verifies it. The payment details are in the Fees & payments tab: send your `
+      + 'receipt there early, so that it can be verified in time.' };
+  }
+  const Codes = codes.charAt(0).toUpperCase() + codes.slice(1);
+  if (sent) {
+    return { tone: 'error', text: `${Codes} are paused until MakeX Lebanon verifies the receipt you sent for the simulator fee `
+      + `(${fee}). ${students}` };
+  }
+  // "is not verified as paid": a club whose receipt was rejected, or whose cash is not recorded yet, did pay, and a payment
+  // verified by the last day can be reversed later (review of step 2A).
+  return { tone: 'error', text: `${Codes} are paused: the simulator fee (${fee}) is not verified as paid${paid}, and its last `
+    + `day, ${last}, has passed. They work again as soon as MakeX Lebanon verifies your payment. ${where} ${students}` };
+}
 
 export default function FeesSummary({ data }: { data: SchoolDashboard }) {
   const s = data.statement;
@@ -47,7 +93,7 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
     ? (s.students === 0 ? 'The simulator fee: no student registered yet.' : `At least the simulator fee of ${money(SIM_FEE_CENTS)}.`)
     : m > 0 && !noPriceYet ? undefined : w.totalNote ?? undefined;
   // The last day to pay the simulator fee, only while it is to come and the fee is not verified (review P2).
-  const lastDay = simFeeLastDay(data.account, data.window.today);
+  const lastDay = simFeeLastDay(data.account);
   const feeDue = data.window.today <= lastDay && s.verified_cents < SIM_FEE_CENTS;
   const rejected = unansweredRejections(data.payments, s);
   const note = (rejected[0]?.review_note ?? '').trim();
@@ -90,7 +136,7 @@ export default function FeesSummary({ data }: { data: SchoolDashboard }) {
         {!data.account.sim_fee_waived && (
           <p className="text-sm text-white/70">
             {`Simulator fee: ${money(SIM_FEE_CENTS)} per school or club in all cases${
-              feeDue ? `, to pay within 7 days of approval, by ${formatDayLong(lastDay)}` : ''}. ${SIM_FEE_USE}`}
+              feeDue ? `, to pay by ${formatDayLong(lastDay)}` : ''}. ${SIM_FEE_USE}`}
           </p>
         )}
       </section>
